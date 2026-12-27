@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.3
+
+- Verified preview.2 FPK reader and PRS decoder in Unity on a real user-supplied FPK containing DFF, ANM and TXD; all three output lengths and root headers matched.
+- Added read-only RenderWare root/child chunk diagnostics, metadata and native-data/skin/HAnim plugin identification.
+- Added a separate copy validation report button and console logs for bounded RenderWare reports.
+- No mesh, animation or texture reconstruction is implemented. New C# tests and chunk walker still require Unity validation.
+
 ## 0.1.0-preview.2
 
 - Big-endian FPK manifest reader for validated 48-byte and candidate 32-byte entry layouts.

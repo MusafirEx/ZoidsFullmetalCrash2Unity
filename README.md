@@ -2,11 +2,11 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.2 — read-only FPK manifest inspector and PRS validation, not a model importer yet.**
+**Version 0.1.0-preview.3 — FPK manifest inspector, PRS validation and RenderWare chunk diagnostics, not a model importer yet.**
 
 ## Install
 
-Unity 2022.3 LTS or later (target; Editor compilation still needs verification).
+Unity 2022.3 LTS or later (target; preview.3 compilation still needs verification).
 
 Window → Package Manager → + → Add package from git URL:
 
@@ -28,22 +28,24 @@ The scanner is read-only and does not modify or import the source files. It repo
 Select one .fpk file, then Tools → Zoids Full Metal Crash → FPK Archive Inspector.
 It lists filenames, offsets, packed and unpacked sizes, and compression flags.
 Copy complete manifest obtains all entries; the on-screen preview is limited to 100.
-Select an entry index and click Validate entry in memory to attempt decoding and report
-the output byte count and a short header preview. No files are created. The limit is
+Select an entry index and click Validate entry and inspect RenderWare to attempt decoding, report the output byte count, and inspect supported DFF, ANM or TXD chunk metadata. Use Copy validation / RenderWare report to copy the latest validation result, not the archive manifest. No files are created. The limit is
 64 MiB per payload; malformed ranges and back-references are rejected.
 
 The reader validates big-endian 16-byte main headers, 48-byte entry records (observed)
 and a candidate 32-byte record layout; ambiguous or unsupported layouts are rejected.
 The first header word is retained as an unknown/checksum candidate, not verified.
-PRS is based on public descriptions of Eighting archives; payload validation on real
-Zoids samples is still pending.
+PRS is based on public descriptions of Eighting archives. Preview.2 successfully decoded three real user-supplied FPK payloads with exact output sizes and matching RenderWare root headers. Other inputs remain unverified.
+
+## RenderWare diagnostics
+
+The walker reads little-endian chunk headers, verifies root and parent bounds, counts known chunks and leaves unknown/plugin payloads opaque. Geometry flags/counts and selected structural words are diagnostic only, not decoded meshes. Reports are bounded; the tree preview may truncate while aggregate counts cover validated chunks. Native platform data remains undecoded. See Unity Console `[ZFC RW]` messages after validation.
 
 ## Observations from Unity Project inventory
 
 - A folder under `fpack/yoko/image/vszoids` contains 30 comparatively small FPK files; these could be versus-screen image packages.
 - `chr` contains 108 FPK, 49 TMO and 22 SSM files. Repeated numbered FPK names plus `arms00.fpk` suggest distinct variants/components. TMO may contain motion data. SSM is unidentified.
 - A user-supplied probe report covered 250 of 363 FPKs in the image directory. All 250 headers matched a 16-byte big-endian main header and 48-byte first entry, with declared archive size equal to file size; all reported first entries were compressed TXD files.
-- Only the first entry of each archive was present in that diagnostic report. Full tables and actual compressed payloads have not yet been tested; the character/model archive contents remain unknown.
+- Only the first entry of each archive was present in that diagnostic report. Full tables and payloads from that image-folder report remain untested; later character archive manifests identified DFF/ANM/TXD. The BFU arms archive listed 67 DFF and 67 matching ANM entries.
 
 ## Development roadmap
 
@@ -54,6 +56,10 @@ Zoids samples is still pending.
 
 ## Format references
 
+- https://github.com/aap/rwtools/blob/master/include/renderware.h (RenderWare IDs)
+- https://pkg.go.dev/github.com/go-theft-auto/renderware (geometry flags)
+- https://fileanatomy.com/rws/ (stream headers and version stamp)
+- https://ryubara.github.io/coney/research/formats/renderware/ (nested chunk layouts)
 - https://github.com/Traceytrace/Zoids-FMC (game-specific archive workflow)
 - https://github.com/NicholasMoser/GNTool/blob/main/docs/tools.md (GameCube FPK support)
 - https://github.com/seandngu/fpk-toolset (FPK structure description)

@@ -10,6 +10,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         string assetPath = "";
         string status = "";
         string summary = "";
+        string validationReport = "";
         FpkArchive archive;
         Vector2 scroll;
         int index;
@@ -39,11 +40,14 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             {
                 index = Mathf.Clamp(EditorGUILayout.IntField("Entry index (zero-based)", index), 0, archive.Entries.Count - 1);
                 EditorGUILayout.LabelField(archive.Entries[index].ToString(), EditorStyles.wordWrappedLabel);
-                if (GUILayout.Button("Validate entry in memory")) ValidateEntry();
+                if (GUILayout.Button("Validate entry and inspect RenderWare")) ValidateEntry();
+                using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(validationReport)))
+                    if (GUILayout.Button("Copy validation / RenderWare report")) EditorGUIUtility.systemCopyBuffer = validationReport;
             }
             scroll = EditorGUILayout.BeginScrollView(scroll);
             // Render only a bounded preview to avoid overloading IMGUI with huge tables.
-            string preview = archive.Describe(100);
+            string preview = validationReport.Length > 0 ? validationReport : archive.Describe(100);
+            if (preview.Length > 16000) preview = preview.Substring(0, 16000) + "\n[Preview capped; copy validation report for full bounded output.]";
             EditorGUILayout.SelectableLabel(preview, EditorStyles.wordWrappedLabel,
                 GUILayout.MinHeight(Mathf.Max(100, EditorStyles.wordWrappedLabel.CalcHeight(new GUIContent(preview), Mathf.Max(100, position.width - 35)))));
             EditorGUILayout.EndScrollView();
@@ -56,6 +60,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         {
             archive = null;
             summary = "";
+            validationReport = "";
             status = "";
             assetPath = AssetDatabase.GetAssetPath(Selection.activeObject) ?? "";
             index = 0;
@@ -87,8 +92,25 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 status = "Entry " + index + " produced " + payload.Length +
                     " bytes. First bytes: " + (count == 0 ? "(empty)" : BitConverter.ToString(payload, 0, count));
                 Debug.Log("[ZFC FPK] " + assetPath + ": " + status);
+                string name = archive.Entries[index].Name;
+                validationReport = assetPath + "\n" + name + "\n" + status + "\n";
+                if (RenderWareProbe.Supports(name))
+                {
+                    try
+                    {
+                        string rw = RenderWareProbe.Inspect(payload, name);
+                        validationReport += "\n" + rw;
+                        Debug.Log("[ZFC RW]\n" + rw);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        validationReport += "\nRenderWare structure not validated: " + ex.Message;
+                        Debug.LogWarning("[ZFC RW] " + name + ": " + ex.Message);
+                    }
+                }
             }
-            catch (Exception ex) { status = "Entry validation failed: " + ex.Message; Debug.LogWarning("[ZFC FPK] " + status); }
+            catch (Exception ex) { status = "Entry validation failed: " + ex.Message; validationReport = assetPath + "\n" + status; Debug.LogWarning("[ZFC FPK] " + status); }
+            Repaint();
         }
     }
 }

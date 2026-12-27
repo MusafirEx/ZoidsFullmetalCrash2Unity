@@ -1,8 +1,8 @@
 {
   "name": "com.musafirex.zoidsfullmetalcrash2unity",
-  "version": "0.1.0-preview.2",
+  "version": "0.1.0-preview.3",
   "displayName": "Zoids Full Metal Crash 2 Unity",
-  "description": "Editor-only binary diagnostics, FPK archive manifest reader and bounded in-memory PRS validation for user-supplied files.",
+  "description": "Read-only FPK manifest and PRS validation plus bounded RenderWare chunk diagnostics for user-supplied files.",
   "unity": "2022.3",
   "author": {
     "name": "MusafirEx",
