@@ -29,6 +29,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         public bool shareIdenticalMaterials = true;
         [Tooltip("In All Supported Entries mode with multiple DFFs, keep completely decoded model entries when another DFF has a data/format error. Strict when disabled.")]
         public bool keepValidModelEntries = true;
+        [Tooltip("Contextual mode uses independently validated rigid sibling geometries with the identical layout. Explicit preferences require visual review.")]
+        public GxAmbiguityMode gxAmbiguityMode = GxAmbiguityMode.ConsistentSiblingEvidence;
+        [Tooltip("Recalculate a geometry's normals if its otherwise validated normal attribute contains non-finite values.")]
+        public bool recoverInvalidNormals = true;
+        [Tooltip("Keep only fully bounded, decoded strip triangles if the declared triangle total is slightly larger (up to 5%); report the mismatch.")]
+        public bool recoverTriangleCounts = true;
         [Tooltip("Experimental native Skin/HAnim binding. Unverified layouts remain static.")]
         public bool experimentalSkinning;
 
@@ -76,7 +82,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public int SkinnedAtomics, SkinFallbacks, AlternativeSkins;
             public readonly List<string> SkinDiagnostics = new List<string>();
             public readonly List<string> SkippedModels = new List<string>();
-            public int ImportedModels;
+            public int ImportedModels, RecoveryWarnings;
+            public readonly List<string> RecoveryNotes = new List<string>();
 
             public void Add(string id, Object obj)
             {
@@ -197,7 +204,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 GameCubeMeshDecoder.Model model;
                 try
                 {
-                    model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning));
+                    model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning, gxAmbiguityMode, recoverInvalidNormals, recoverTriangleCounts));
                 }
                 catch (InvalidDataException ex) when (isolateModelErrors)
                 {
@@ -246,6 +253,13 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     {
                         stripBudgetMatches++;
                         if (layoutNotes.Count < 40) layoutNotes.Add("DFF " + entry + ", geometry " + i + ": " + geometry.TriangleEvidence);
+                    }
+                    if (geometry.ContextualLayout || geometry.NormalEvidence != null || geometry.CountRecoveryEvidence != null)
+                    {
+                        stage.RecoveryWarnings++;
+                        if (stage.RecoveryNotes.Count < 40)
+                            stage.RecoveryNotes.Add("DFF " + entry + ", geometry " + i + ": " +
+                                string.Join(" | ",new[]{geometry.ContextualLayout?geometry.LayoutEvidence:null,geometry.NormalEvidence,geometry.CountRecoveryEvidence}.Where(x=>!string.IsNullOrEmpty(x))));
                     }
                     vertices += geometry.Positions.Count;
                     if (vertices > 2000000) throw new InvalidDataException("Archive geometry vertex budget exceeded.");
@@ -324,6 +338,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .Append("Model scale: ").AppendLine(modelScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             report.AppendLine("GX layout ambiguities resolved by evidence: " + resolvedLayouts);
             report.AppendLine("GX strip triangle budgets validated: " + stripBudgetMatches);
+            report.AppendLine("Recovery warnings: " + stage.RecoveryWarnings);
+            foreach(var note in stage.RecoveryNotes) report.AppendLine(note);
+            if(stage.RecoveryWarnings>stage.RecoveryNotes.Count) report.AppendLine("Additional recovery notes omitted.");
             foreach (var note in layoutNotes) report.AppendLine(note);
             if (resolvedLayouts + stripBudgetMatches > layoutNotes.Count) report.AppendLine("Additional layout results omitted.");
             if (experimentalSkinning)
@@ -390,6 +407,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 SumAssetCount(stage, typeof(Mesh)) + " meshes, " + SumAssetCount(stage, typeof(Material)) + " materials, " +
                 SumAssetCount(stage, typeof(Texture2D)) + " textures. Skinned atomics: " + stage.SkinnedAtomics +
                 "; skin fallbacks: " + stage.SkinFallbacks + "; alternative layouts bound: " + stage.AlternativeSkins + ".");
+            if (imported && stage.RecoveryWarnings > 0)
+                ctx.LogImportWarning("[RW FPK Recovery] " + ctx.assetPath + " — " + stage.RecoveryWarnings +
+                    " geometry recovery result(s); check the embedded ImportReport and visual correctness.");
             if (imported && stage.SkippedModels.Count > 0)
                 ctx.LogImportWarning("[RW FPK Partial] " + ctx.assetPath + " — " + stage.ImportedModels +
                     " DFF(s) imported, " + stage.SkippedModels.Count + " skipped; see embedded ImportReport.");

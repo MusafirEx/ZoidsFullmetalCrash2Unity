@@ -263,5 +263,108 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             StringAssert.Contains("exact vertex permutation",geometry.LayoutEvidence);
             Assert.AreEqual(3,geometry.Indices[0].Count);
         }
+        static byte[] WrapSyntheticGeometries(params byte[][] geometries)
+        {
+            byte[] list=Chunk(0x1a,Chunk(1,LE((uint)geometries.Length)),Cat(geometries));
+            byte[][] atomics=Enumerable.Range(0,geometries.Length).Select(i=>Chunk(0x14,Chunk(1,LE(0,(uint)i,4,0)),Chunk(3))).ToArray();
+            return Chunk(0x10,Chunk(1,LE((uint)geometries.Length,0,0)),
+                Chunk(0x0e,Chunk(1,LE(1),LF(1,0,0,0,1,0,0,0,1,0,0,0),LE(0xffffffff,0)),Chunk(3)),
+                list,Cat(atomics),Chunk(3));
+        }
+
+        static byte[] NativeFixture(byte[] display,byte[] descriptors,byte[] attributes,uint sectionCount,
+            uint triangles,uint positions,uint corners,byte[] skin=null)
+        {
+            int displayLength=display.Length;
+            byte[] header=Cat(new byte[8],BE(sectionCount),descriptors,BE(0,(uint)displayLength));
+            byte[] gx=Cat(display,attributes);
+            return Chunk(0x0f,Chunk(1,LE(0x01000000,triangles,positions,1)),
+                Chunk(8,Chunk(1,LE(1,0xffffffff)),Chunk(7,Chunk(1,LE(0,0xffffffff,0,0)),Chunk(3))),
+                Chunk(3,Chunk(0x50e,LE(1,1,corners,corners,0)),
+                    Chunk(0x510,Chunk(1,LE(6,(uint)header.Length,(uint)gx.Length),header,gx)),skin??Array.Empty<byte>()));
+        }
+
+        static byte[] NormalFixture(bool invalidPosition=false)
+        {
+            var display=new byte[32];
+            new byte[]{0x90,0,3,0,0,0,1,1,1,2,2,2}.CopyTo(display,0);
+            var desc=Cat(BE(32),new byte[]{9,12,2,0},BE(68),new byte[]{10,12,2,0},BE(104),new byte[]{13,8,2,0});
+            var attrs=Cat(BF(invalidPosition?float.NaN:0,0,0,1,0,0,0,1,0),
+                BF(0,0,1,float.NaN,0,1,0,0,1),BF(0,0,1,0,0,1));
+            return WrapSyntheticGeometries(NativeFixture(display,desc,attrs,3,1,3,3));
+        }
+
+        [Test]
+        public void NormalRecoveryOnlyRecalculatesNonFiniteNormals()
+        {
+            var input=NormalFixture();
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(input));
+            var geometry=GameCubeMeshDecoder.Decode(input,recoverNormals:true).Geometries.Single();
+            Assert.AreEqual(0,geometry.Normals.Count);
+            Assert.That(geometry.NormalEvidence,Does.Contain("recalculate normals"));
+            Assert.AreEqual(3,geometry.Positions.Count);
+            Assert.AreEqual(1,GameCubeMeshDecoder.AuditGeometryLayouts(input,recoverNormals:true).NormalRecoveries);
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(NormalFixture(true),recoverNormals:true));
+        }
+
+        static byte[] CountFixture(uint declared)
+        {
+            var display=new byte[32];
+            display[0]=0x98;display[2]=27;
+            for(int i=0;i<26;i++) display[3+i]=(byte)i;
+            display[29]=25;
+            var desc=Cat(BE(32),new byte[]{9,12,2,0});
+            var attrs=BF(Enumerable.Range(0,26).SelectMany(i=>new[]{(float)i,(float)(i%2),0f}).ToArray());
+            return WrapSyntheticGeometries(NativeFixture(display,desc,attrs,1,declared,26,28));
+        }
+
+        [Test]
+        public void BoundedCountRecoveryDoesNotInventMissingTriangles()
+        {
+            var input=CountFixture(25);
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(input));
+            var geometry=GameCubeMeshDecoder.Decode(input,recoverCounts:true).Geometries.Single();
+            Assert.AreEqual(24*3,geometry.Indices[0].Count);
+            StringAssert.Contains("No missing triangles reconstructed",geometry.CountRecoveryEvidence);
+            Assert.AreEqual(1,GameCubeMeshDecoder.AuditGeometryLayouts(input,recoverCounts:true).CountRecoveries);
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(CountFixture(26),recoverCounts:true));
+        }
+
+        static byte[] SiblingFixture(bool ambiguous)
+        {
+            var display=new byte[32];
+            byte[] commands=ambiguous?new byte[]{0x98,0,4,0,1,1,0,2,2,0,3,0,0,0,0}:
+                new byte[]{0x98,0,4,0,0,0,0,1,1,0,2,2,0,3,3};
+            commands.CopyTo(display,0);
+            var desc=Cat(BE(32),new byte[]{9,12,2,0},BE(80),new byte[]{13,8,2,0});
+            var attrs=Cat(BF(0,0,0,1,0,0,0,1,0,1,1,0),BF(0,0,1,0,0,1,1,1));
+            byte[] skin=Chunk(0x116,Chunk(1,LE(6),new byte[]{1,1,1,0,0},
+                BF(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)));
+            return NativeFixture(display,desc,attrs,2,2,4,4,skin);
+        }
+
+        [Test]
+        public void ContextualInferenceRequiresTwoIndependentMatchingSiblings()
+        {
+            var one=WrapSyntheticGeometries(SiblingFixture(false),SiblingFixture(true));
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(one,ambiguity:GxAmbiguityMode.ConsistentSiblingEvidence));
+            var input=WrapSyntheticGeometries(SiblingFixture(true),SiblingFixture(false),SiblingFixture(false));
+            Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(input));
+            var model=GameCubeMeshDecoder.Decode(input,ambiguity:GxAmbiguityMode.ConsistentSiblingEvidence);
+            StringAssert.Contains("Consistent sibling GX evidence",model.Geometries[0].LayoutEvidence);
+            CollectionAssert.AreEqual(new[]{1,2,3,0},model.Geometries[0].SourcePositionIndices);
+            var audit=GameCubeMeshDecoder.AuditGeometryLayouts(input,ambiguity:GxAmbiguityMode.ConsistentSiblingEvidence);
+            Assert.AreEqual(1,audit.ContextualLayouts);
+            Assert.AreEqual(0,audit.Failed);
+        }
+
+        [Test]
+        public void ExplicitSelectorPreferenceIsReported()
+        {
+            var geometry=GameCubeMeshDecoder.Decode(MakeModel(false,false,ambiguous:true),
+                ambiguity:GxAmbiguityMode.PreferSelector).Geometries.Single();
+            StringAssert.Contains("Explicit ambiguity preference",geometry.LayoutEvidence);
+            CollectionAssert.AreEqual(new[]{1,2,0},geometry.SourcePositionIndices);
+        }
     }
 }

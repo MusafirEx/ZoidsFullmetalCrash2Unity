@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-preview.15
+
+- Read-only sibling voting for unresolved GX layouts in the same clump: at least two exact matching rigid single-bone interpretations with no conflict, identical descriptor/primitive signature and validated skin. Label contextual decisions; expose explicit selector/no-selector preferences for independently valid otherwise unresolved candidates. Strict mode remains available; no asset-specific overrides.
+- Add configurable invalid-normal recovery (recalculate from validated existing triangles) and bounded triangle-count discrepancy recovery (positive fully parsed count, repeated-position strip degenerates, declared excess at most 5%). The exact interpretation takes priority; no missing triangle is invented. Report the repairs and distinguish recovered imports.
+- Invert the validated single-split Skin footer remap instead of requiring used-bone array order. Check actual selector slots and full used-bone coverage; leave conflicting or unmapped data static.
+- Add independent synthetic tests for the new recovery modes, sibling evidence, preference and remapping. Arithmetic and structural checks were performed; Unity compilation, Edit Mode tests and actual FPK visual correctness remain pending. Importer revision unchanged; manually reimport affected archives.
+
+
 ## 0.1.0-preview.14
 
 - Add default-on Keep valid DFF entries in All Supported Entries mode for multi-DFF archives. Skip only data/format decoding failures before Unity objects are staged, retain stable entry-based IDs and label partial results explicitly in Inspector, embedded report and batch diagnostics. Single/selected DFF, all-failed, texture, staging and global budget errors remain strict.

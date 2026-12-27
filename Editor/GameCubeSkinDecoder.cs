@@ -90,9 +90,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 // Require exact bounds, matching split count and consistent used bones.
                 string footerDiagnostic="";
                 bool splitFooter=false;
+                int[] selectorPalette=null;
                 if(inner.End-p>fixedBytes+12 && expectedSplits>0)
                 {
-                    splitFooter=CheckSplitFooter(r,p,p+fixedBytes,inner.End,bones,used,expectedSplits,out footerDiagnostic);
+                    splitFooter=CheckSplitFooter(r,p,p+fixedBytes,inner.End,bones,used,expectedSplits,out footerDiagnostic,out selectorPalette);
                     if(splitFooter && used==1)
                     {
                         try
@@ -115,7 +116,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 try
                 {
                     // For a multi-bone footer, only one mesh is supported and the
-                    // footer's bone-to-slot map must agree with the existing palette.
+                    // footer's validated bone-to-slot map defines the palette.
                     // CheckSplitFooter has verified that mapping. No guessed remap.
                     if(splitFooter && expectedSplits!=1)
                         throw new InvalidDataException("Multi-bone split footer requires independently validated single-split palette.");
@@ -124,20 +125,27 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     foreach(int source in sourceIndices)
                         if(source<0||source>=sourceVertexCount)
                             throw new InvalidDataException("Source position index is outside declared geometry count.");
-                    var covered=new bool[used];
+                    var palette=selectorPalette;
+                    if(palette==null)
+                    {
+                        palette=new int[used];
+                        for(int i=0;i<used;i++) palette[i]=r.Data[p+4+i];
+                    }
+                    var covered=new HashSet<int>();
                     for(int i=0;i<sourceVertexCount;i++)
                     {
                         if(!matrixSelectors.TryGetValue(i,out int selector)||selector<0||
-                           selector%3!=0||selector/3>=used)
+                           selector%3!=0||selector/3>=palette.Length||palette[selector/3]<0)
                             throw new InvalidDataException("GX matrix selector is outside the used-bone palette.");
-                        covered[selector/3]=true;
+                        covered.Add(palette[selector/3]);
                     }
-                    foreach(bool present in covered)
-                        if(!present) throw new InvalidDataException("GX matrix selectors do not cover the used-bone palette.");
+                    for(int i=0;i<used;i++)
+                        if(!covered.Contains(r.Data[p+4+i]))
+                            throw new InvalidDataException("GX matrix selectors do not cover the used-bone palette.");
                     return Decode(r,p,bones,used,weights,sourceVertexCount,
                         new Layout { Vertices=sourceVertexCount,End=splitFooter?p+fixedBytes:inner.End,
                             Name=splitFooter?"GX matrix-selector rigid palette (validated split footer)":"GX matrix-selector rigid palette",
-                            Alternative=true,MatrixSelectors=true },matrixSelectors);
+                            Alternative=true,MatrixSelectors=true },matrixSelectors,palette);
                 }
                 catch(InvalidDataException ex)
                 {
@@ -150,8 +158,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         // Independently implemented from the public, generic RenderWare split-skin
         // layout. Footer metadata is validated; it never supplies invented weights.
         static bool CheckSplitFooter(RwImportReader r,int skinStart,int footer,int end,int bones,int used,
-            int expectedSplits,out string diagnostic)
+            int expectedSplits,out string diagnostic,out int[] palette)
         {
+            palette=null;
             int bytes=end-footer;
             if(bytes<12)
             {
@@ -159,17 +168,19 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 return false;
             }
             string littleInfo,bigInfo;
-            bool little=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,true,out littleInfo);
-            bool big=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,false,out bigInfo);
+            bool little=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,true,out littleInfo,out int[] littlePalette);
+            bool big=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,false,out bigInfo,out int[] bigPalette);
             diagnostic="Split footer candidate: bytes="+bytes+", expected meshes="+expectedSplits+
                 ", LE "+littleInfo+", BE "+bigInfo;
             if(little==big) return false;  // reject conflicting or absent endian evidence
+            palette=little?littlePalette:bigPalette;
             return true;
         }
 
         static bool CheckSplitFooterOrder(RwImportReader r,int skinStart,int footer,int end,int bones,int used,
-            int expectedSplits,bool little,out string diagnostic)
+            int expectedSplits,bool little,out string diagnostic,out int[] palette)
         {
+            palette=null;
             uint limit=r.U32(footer,little,end), meshes=r.U32(footer+4,little,end), runs=r.U32(footer+8,little,end);
             diagnostic="limit="+limit+", meshes="+meshes+", runs="+runs;
             if(limit<1 || limit>255 || meshes<1 || meshes>4096 || meshes!=(uint)expectedSplits ||
@@ -214,11 +225,17 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if(union[bone]!=expected[bone]) { diagnostic+=" (incomplete used-bone coverage)"; return false; }
             if(used>1)
             {
-                // The renderer binding uses usedBones[selector/3]; establish that
-                // this footer has exactly that mapping, not a different split palette.
-                for(int slot=0;slot<used;slot++)
-                    if(r.Data[remap+r.Data[skinStart+4+slot]]!=slot)
-                    { diagnostic+=" (palette order differs)"; return false; }
+                // A validated single-mesh footer describes the actual bone-to-slot
+                // mapping. Invert it rather than assuming stored used-bone order.
+                // Sparse slots remain unmapped and are rejected by selector validation.
+                palette=new int[(int)limit];
+                for(int i=0;i<palette.Length;i++) palette[i]=-1;
+                for(int i=0;i<used;i++)
+                {
+                    int bone=r.Data[skinStart+4+i],slot=r.Data[remap+bone];
+                    if(slot>=palette.Length||palette[slot]!=-1) { diagnostic+=" (invalid palette mapping)"; return false; }
+                    palette[slot]=bone;
+                }
             }
             diagnostic+=" (validated)";
             return true;
@@ -347,7 +364,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return accepted;
         }
 
-        static SkinData Decode(RwImportReader r,int p,int bones,int used,int weights,int declared,Layout layout,IDictionary<int,int> matrixSelectors=null)
+        static SkinData Decode(RwImportReader r,int p,int bones,int used,int weights,int declared,Layout layout,IDictionary<int,int> matrixSelectors=null,int[] selectorPalette=null)
         {
             r.Need(p,Expected(bones,used,layout),layout.End);
             var result = new SkinData
@@ -394,7 +411,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 // contains skeleton indices, not HAnim frame IDs or bone array offsets.
                 for(int i=0;i<layout.Vertices;i++)
                     result.SourceWeights[i]=new BoneWeight {
-                        boneIndex0=result.UsedBones[matrixSelectors[i]/3],weight0=1f };
+                        boneIndex0=(selectorPalette??result.UsedBones)[matrixSelectors[i]/3],weight0=1f };
             }
             else if (used == 1)
             {

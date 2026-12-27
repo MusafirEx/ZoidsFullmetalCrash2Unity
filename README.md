@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.14 — isolated DFF decode failures, strict GX equivalence and split-skin footer validation.**
+**Version 0.1.0-preview.15 — contextual GX evidence, opt-in layout preferences, bounded normal/count recovery and split-palette remap.**
 
 ## Install
 
@@ -36,7 +36,18 @@ DFF auditing lists declared/checked geometries, failures with geometry and paylo
 
 When two GX corner interpretations independently produce the declared triangles, preview.13 compares their per-split raw corner counts and total against BinMesh. An exact, fully covered, non-conflicting multi-bone matrix-selector Skin palette can corroborate the extra selector. Conflicting or insufficient evidence retains the ambiguity error rather than guessing. Import failures now include the archive path, entry index/name and geometry context when available. Reimport selected affected files manually to apply the decoder change; the importer revision is intentionally unchanged.
 
-### Preview.14 recovery rules
+### Preview.15 recovery and GX settings
+
+The FPK Model tab adds these settings. They apply to authorized local data only and do not rewrite or extract the FPK.
+
+- **GX Ambiguity Mode**: defaults to **Consistent Sibling Evidence**. On the first pass, record only independently decoded geometries with exact BinMesh counts, matching declared triangle counts, no repair, a validated single-bone rigid skin and a matching descriptor/primitive signature. On the second pass, an otherwise unresolved rigid geometry can use at least two same-clump votes with no conflicting vote, both corner layouts fully validated, exact BinMesh counts and all-zero matrix selectors. The result is explicitly labeled contextual, not independently verified. **Strict** disables contextual inference. **Prefer Selector** / **Prefer No Selector** are explicit user choices only when both alternatives validate and neither contradicts stronger BinMesh/Skin evidence; manually chosen ambiguous multi-bone source mappings remain static unless unambiguous. No folder, game model, entry name or geometry index is hardcoded.
+- **Recover Invalid Normals**: defaults on for the FPK importer. A non-finite normal alone does not discard a fully decoded geometry. All its normals are recalculated from the existing positions and triangle indices; invalid position, UV or truncated attribute data still fail. Recalculation may differ from original shading.
+- **Recover Triangle Counts**: defaults on for the FPK importer. A completely bounded display list with repeated-position strip degenerates, positive valid triangle count and a declared excess of at most 5% may retain its decoded triangles as a recovery, not an exact verification. Nothing is synthesized to fill the count. Previously exact count/normal interpretations have priority. Disable to reject the discrepancy. Explicit preferences cannot override competing recovered layouts.
+- A validated single-split multi-bone footer now uses its explicit bone-to-slot remap (including a different order or mapped sparse slots), not the assumed stored used-bone order. Unmapped slots, incomplete coverage, duplicate mappings, multi-split palettes or conflicting selectors remain rejected.
+
+The batch report includes contextual choices, invalid-normal recoveries, count recoveries and split-skin footer matches. Last import reports explicitly distinguish recovered results and partial model results. New importer options are defaults for newly initialized settings; inspect existing presets and reimport the appropriate FPKs manually. An unresolved ambiguity still produces a diagnostic and may be examined by choosing an explicit preference and reviewing results. Generic decoder API calls remain strict unless recovery options are passed; original synthetic fixtures exercise the alternatives. Unity compilation and real archive testing are not available in the development environment.
+
+### Preview.14 recovery rules (historical)
 
 - **Keep valid DFF entries** (default on, in All Supported Entries mode) isolates data/format errors while decoding individual DFFs in a multi-model archive. Complete entries retain their original entry-index-based group and sub-asset identifiers. Failed entries are listed in the embedded ImportReport, with a warning and a distinct partial-model status. A DFF with a failed geometry is skipped as a whole; no incomplete individual model is staged. All-failed DFF selections remain an error, as do single/explicitly selected DFF failures, TXD failures, staging errors and archive safety-budget violations. Turn the option off for strict all-or-nothing behavior. Source bytes stay unchanged.
 - When two GX layouts differ only in the order of expanded vertices, a unique exact attribute bijection and equal oriented triangle multisets per material can establish equivalent geometry. Reversed winding, duplicate ambiguous vertex keys, mismatched attributes, non-equivalent source positions for skinning and oversize candidate comparisons are not guessed. Preview.13 BinMesh and matrix-palette evidence still applies.

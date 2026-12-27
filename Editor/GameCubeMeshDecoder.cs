@@ -6,6 +6,8 @@ using UnityEngine.Rendering;
 
 namespace MusafirEx.ZoidsFullmetalCrash2Unity
 {
+    public enum GxAmbiguityMode { Strict, ConsistentSiblingEvidence, PreferSelector, PreferNoSelector }
+
     public static class GameCubeMeshDecoder
     {
         public sealed class MaterialInfo { public string TextureName; public Color32 Color; }
@@ -26,7 +28,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             internal Dictionary<int,int> MatrixSelectors;
             internal bool ConflictingMatrixSelectors;
             internal int[] SplitCornerCounts;
-            public string LayoutEvidence, TriangleEvidence;
+            public string LayoutEvidence, TriangleEvidence, NormalEvidence, CountRecoveryEvidence;
+            internal int InvalidNormals, PrimitiveMask;
+            internal bool ContextualLayout;
             internal int RawTriangles, DegenerateTriangles, PrimitiveCount, PaddingBytes, SelectorCount, SelectorNonRowCount, SelectorMax;
             internal int[] AttributeMin, AttributeMax;
             public Mesh CreateMesh(bool mirrorX)
@@ -75,7 +79,33 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count, DescriptorTag; }
         sealed class Split { public int Offset, Size, Material; public uint DeclaredCorners; }
 
-        public static Model Decode(byte[] data,bool decodeSkin=false)
+        sealed class LayoutVotes
+        {
+            readonly Dictionary<string,int[]> votes=new Dictionary<string,int[]>();
+            public void Add(string key,int extra)
+            {
+                if(key==null) return;
+                if(!votes.TryGetValue(key,out var counts)) votes.Add(key,counts=new int[2]);
+                counts[extra]++;
+            }
+            public int Resolve(string key)
+            {
+                if(key==null||!votes.TryGetValue(key,out var counts)) return -1;
+                if(counts[0]>=2&&counts[1]==0) return 0;
+                if(counts[1]>=2&&counts[0]==0) return 1;
+                return -1;
+            }
+        }
+
+        sealed class Recovery
+        {
+            public GxAmbiguityMode Mode;
+            public bool Normals, Counts;
+            public readonly LayoutVotes Votes=new LayoutVotes();
+        }
+
+        public static Model Decode(byte[] data,bool decodeSkin=false,
+            GxAmbiguityMode ambiguity=GxAmbiguityMode.Strict,bool recoverNormals=false,bool recoverCounts=false)
         {
             var r=new RwImportReader(data);
             var clump=r.Root(0x10);
@@ -141,25 +171,45 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var gs=r.First(gl,1);
             int geomCount=r.Int(gs.Start,true,gs.End);
             if(geomCount>4096) throw new InvalidDataException("Geometry count limit exceeded.");
+            var recovery=new Recovery { Mode=ambiguity,Normals=recoverNormals,Counts=recoverCounts };
+            var deferred=new List<(int index,RwImportReader.Chunk chunk)>();
             long cornerTotal=0,skinSourceTotal=0;
             foreach(var c in r.Children(gl))
                 if(c.Type==0x0F)
                 {
-                    var g=ReadGeometryWithContext(r,c,decodeSkin,model.Geometries.Count);
-                    cornerTotal+=g.Positions.Count;
-                    if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
-                    if(g.Skin!=null)
+                    int index=model.Geometries.Count;
+                    try
                     {
-                        skinSourceTotal+=g.Skin.SourceWeights.Length;
-                        if(skinSourceTotal>2000000)
-                        {
-                            g.Skin=null;
-                            g.SkinIssue="Model source skin weight budget exceeded.";
-                        }
+                        var g=ReadGeometryWithContext(r,c,decodeSkin,index,recovery,false);
+                        cornerTotal+=g.Positions.Count;
+                        if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
+                        model.Geometries.Add(g);
                     }
-                    model.Geometries.Add(g);
+                    catch(InvalidDataException ex) when(ambiguity==GxAmbiguityMode.ConsistentSiblingEvidence &&
+                        ex.Message.Contains("Ambiguous GX corner layout."))
+                    {
+                        deferred.Add((index,c));
+                        model.Geometries.Add(null);
+                    }
                 }
             if(model.Geometries.Count!=geomCount) throw new InvalidDataException("Geometry list count mismatch.");
+            foreach(var pending in deferred)
+            {
+                var g=ReadGeometryWithContext(r,pending.chunk,decodeSkin,pending.index,recovery,true);
+                cornerTotal+=g.Positions.Count;
+                if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
+                model.Geometries[pending.index]=g;
+            }
+            foreach(var g in model.Geometries)
+                if(g.Skin!=null)
+                {
+                    skinSourceTotal+=g.Skin.SourceWeights.Length;
+                    if(skinSourceTotal>2000000)
+                    {
+                        g.Skin=null;
+                        g.SkinIssue="Model source skin weight budget exceeded.";
+                    }
+                }
             foreach(var c in r.Children(clump))
             {
                 if(c.Type!=0x14) continue;
@@ -174,14 +224,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         public sealed class GeometryAudit
         {
-            public int Declared, Checked, Valid, Failed, SkinFallbacks, EvidenceResolved, StripBudgetMatches, SplitFooterMatches;
+            public int Declared, Checked, Valid, Failed, SkinFallbacks, EvidenceResolved, StripBudgetMatches, SplitFooterMatches, NormalRecoveries, CountRecoveries, ContextualLayouts;
             public bool Truncated;
             public readonly List<string> Issues=new List<string>();
         }
 
         // Read-only diagnostic: validate every bounded geometry independently.
         // Never creates Unity assets, never returns mesh data, and retains only issue summaries.
-        public static GeometryAudit AuditGeometryLayouts(byte[] data,bool checkSkin=true,int maximumGeometries=4096)
+        public static GeometryAudit AuditGeometryLayouts(byte[] data,bool checkSkin=true,int maximumGeometries=4096,
+            GxAmbiguityMode ambiguity=GxAmbiguityMode.Strict,bool recoverNormals=false,bool recoverCounts=false)
         {
             if(maximumGeometries<1||maximumGeometries>4096) throw new ArgumentOutOfRangeException(nameof(maximumGeometries));
             var r=new RwImportReader(data);
@@ -193,6 +244,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             int count=0;
             foreach(var c in chunks) if(c.Type==0x0F) count++;
             if(count!=audit.Declared) throw new InvalidDataException("Geometry list count mismatch.");
+            var recovery=new Recovery { Mode=ambiguity,Normals=recoverNormals,Counts=recoverCounts };
+            var deferred=new List<(int index,RwImportReader.Chunk chunk)>();
             foreach(var c in chunks)
             {
                 if(c.Type!=0x0F) continue;
@@ -200,34 +253,53 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 int index=audit.Checked++;
                 try
                 {
-                    var geometry=ReadGeometryWithContext(r,c,checkSkin,index);
-                    audit.Valid++;
-                    if(!string.IsNullOrEmpty(geometry.LayoutEvidence)) audit.EvidenceResolved++;
-                    if(!string.IsNullOrEmpty(geometry.TriangleEvidence)) audit.StripBudgetMatches++;
-                    if(geometry.Skin!=null&&geometry.Skin.Layout.IndexOf("validated split footer",StringComparison.Ordinal)>=0) audit.SplitFooterMatches++;
-                    if(checkSkin&&geometry.HasSkin&&geometry.Skin==null)
-                    {
-                        audit.SkinFallbacks++;
-                        if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+" skin: "+geometry.SkinIssue);
-                    }
+                    var geometry=ReadGeometryWithContext(r,c,checkSkin,index,recovery,false);
+                    AuditResult(audit,geometry,checkSkin,index);
                 }
                 catch(InvalidDataException ex)
                 {
-                    audit.Failed++;
-                    if(audit.Issues.Count<80) audit.Issues.Add(ex.Message);
+                    if(ambiguity==GxAmbiguityMode.ConsistentSiblingEvidence && ex.Message.Contains("Ambiguous GX corner layout."))
+                        deferred.Add((index,c));
+                    else AuditFailure(audit,ex.Message);
                 }
-                catch(OverflowException ex)
-                {
-                    audit.Failed++;
-                    if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+" numeric overflow: "+ex.Message);
-                }
+            }
+            foreach(var pending in deferred)
+            {
+                try { AuditResult(audit,ReadGeometryWithContext(r,pending.chunk,checkSkin,pending.index,recovery,true),checkSkin,pending.index); }
+                catch(InvalidDataException ex) { AuditFailure(audit,ex.Message); }
             }
             return audit;
         }
 
-        static Geometry ReadGeometryWithContext(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin,int index)
+        static void AuditFailure(GeometryAudit audit,string message)
         {
-            try { return ReadGeometry(r,c,decodeSkin); }
+            audit.Failed++;
+            if(audit.Issues.Count<80) audit.Issues.Add(message);
+        }
+
+        static void AuditResult(GeometryAudit audit,Geometry geometry,bool checkSkin,int index)
+        {
+            audit.Valid++;
+            if(!string.IsNullOrEmpty(geometry.LayoutEvidence)) audit.EvidenceResolved++;
+            if(geometry.ContextualLayout)
+            {
+                audit.ContextualLayouts++;
+                if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+": "+geometry.LayoutEvidence);
+            }
+            if(!string.IsNullOrEmpty(geometry.TriangleEvidence)) audit.StripBudgetMatches++;
+            if(!string.IsNullOrEmpty(geometry.NormalEvidence)) { audit.NormalRecoveries++; if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+": "+geometry.NormalEvidence); }
+            if(!string.IsNullOrEmpty(geometry.CountRecoveryEvidence)) { audit.CountRecoveries++; if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+": "+geometry.CountRecoveryEvidence); }
+            if(geometry.Skin!=null&&geometry.Skin.Layout.IndexOf("validated split footer",StringComparison.Ordinal)>=0) audit.SplitFooterMatches++;
+            if(checkSkin&&geometry.HasSkin&&geometry.Skin==null)
+            {
+                audit.SkinFallbacks++;
+                if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+" skin: "+geometry.SkinIssue);
+            }
+        }
+
+        static Geometry ReadGeometryWithContext(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin,int index,Recovery recovery,bool useVotes)
+        {
+            try { return ReadGeometry(r,c,decodeSkin,recovery,useVotes); }
             catch(InvalidDataException ex)
             { throw new InvalidDataException("Geometry "+index+" @0x"+(c.Start-12).ToString("X")+": "+ex.Message,ex); }
             catch(OverflowException ex)
@@ -265,7 +337,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return result;
         }
 
-        static Geometry ReadGeometry(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin)
+        static Geometry ReadGeometry(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin,Recovery recovery,bool useVotes)
         {
             var s=r.First(c,1);
             uint flags=r.U32(s.Start,true,s.End);
@@ -329,17 +401,24 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
             }
             Geometry plain=null,selected=null; string plainFailure="",selectorFailure="";
-            try { plain=ReadLists(r,body,sections,splits,mat,posIndex,triangles,0,skin,binTotal); }
+            try { plain=ReadLists(r,body,sections,splits,mat,posIndex,triangles,0,skin,binTotal,recovery); }
             catch(InvalidDataException e) { plainFailure=e.Message; }
-            try { selected=ReadLists(r,body,sections,splits,mat,posIndex,triangles,1,skin,binTotal); }
+            try { selected=ReadLists(r,body,sections,splits,mat,posIndex,triangles,1,skin,binTotal,recovery); }
             catch(InvalidDataException e) { selectorFailure=e.Message; }
 
             Geometry decoded=plain??selected;
             bool ambiguousSkinIndices=false,ambiguousSelectors=false;
+            string keyBase=SiblingKey(r,skins,sections,flags,r.U32(bin.Start,true,bin.End),native.Stamp);
+            bool independent=(plain==null)!=(selected==null);
             if(decoded==null)
                 throw new InvalidDataException("Unsupported GX display list: no-selector: "+plainFailure+
                     " | selector: "+selectorFailure);
-            if(plain!=null&&selected!=null && (plain.TriangleEvidence==null)!=(selected.TriangleEvidence==null))
+            if(plain!=null&&selected!=null && HasRecovery(plain)!=HasRecovery(selected))
+            {
+                // Prefer the candidate that passed without normal/count recovery.
+                decoded=HasRecovery(plain)?selected:plain;
+            }
+            else if(plain!=null&&selected!=null && (plain.TriangleEvidence==null)!=(selected.TriangleEvidence==null))
             {
                 // Preserve the original exact nondegenerate interpretation if it already
                 // validates. The raw strip-count exception is only a recovery path.
@@ -387,14 +466,54 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 else
                 {
                     bool exact=EqualGeometry(plain,selected,false);
-                    if(!exact && !EquivalentGeometryByPermutation(plain,selected,false))
-                        throw new InvalidDataException("Ambiguous GX corner layout. "+
-                            CandidateSummary(plain,selected,sections,splits,binTotal,plainBin,selectedBin,matrixEvidence));
-                    if(!exact) decoded.LayoutEvidence="Equivalent GX geometry under exact vertex permutation and winding-preserving triangle mapping";
-                    ambiguousSelectors=true;
-                    ambiguousSkinIndices=decodeSkin&&skin&&!EqualGeometry(plain,selected,true)&&
-                        !EquivalentGeometryByPermutation(plain,selected,true);
+                    bool equivalent=exact||EquivalentGeometryByPermutation(plain,selected,false);
+                    if(!equivalent)
+                    {
+                        int preferred=-1;
+                        bool sibling=false;
+                        // Contextual inference is limited to independently valid, identically
+                        // described rigid single-bone geometries with matching primitive types.
+                        if(!HasRecovery(plain)&&!HasRecovery(selected)&&plainBin&&selectedBin)
+                        {
+                            if(recovery.Mode==GxAmbiguityMode.ConsistentSiblingEvidence&&useVotes&&
+                                keyBase!=null&&plain.PrimitiveMask==selected.PrimitiveMask&&
+                                selected.SelectorNonRowCount==0&&selected.SelectorMax==0&&
+                                ValidRigidSkin(r,skins[0],vertices,selected,splits.Count))
+                            {
+                                preferred=recovery.Votes.Resolve(keyBase+"|"+plain.PrimitiveMask);
+                                sibling=preferred>=0;
+                            }
+                            else if(recovery.Mode==GxAmbiguityMode.PreferSelector) preferred=1;
+                            else if(recovery.Mode==GxAmbiguityMode.PreferNoSelector) preferred=0;
+                        }
+                        if(preferred<0)
+                            throw new InvalidDataException("Ambiguous GX corner layout. "+
+                                CandidateSummary(plain,selected,sections,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                        decoded=preferred==0?plain:selected;
+                        decoded.LayoutEvidence=(sibling?"Consistent sibling GX evidence: ":"Explicit ambiguity preference: ")+
+                            (preferred==0?"no-selector":"selector")+"; interpretation not independently verified.";
+                        decoded.ContextualLayout=true;
+                        // A manual preference is not proof of source skin indices. Only
+                        // the independently identified rigid single-bone case follows it.
+                        ambiguousSkinIndices=decodeSkin&&skin&&keyBase==null&&!EqualGeometry(plain,selected,true)&&
+                            !EquivalentGeometryByPermutation(plain,selected,true);
+                    }
+                    else
+                    {
+                        if(!exact) decoded.LayoutEvidence="Equivalent GX geometry under exact vertex permutation and winding-preserving triangle mapping";
+                        ambiguousSelectors=true;
+                        ambiguousSkinIndices=decodeSkin&&skin&&!EqualGeometry(plain,selected,true)&&
+                            !EquivalentGeometryByPermutation(plain,selected,true);
+                    }
                 }
+            }
+            if(recovery.Mode==GxAmbiguityMode.ConsistentSiblingEvidence&&!useVotes&&independent&&keyBase!=null&&
+                !HasRecovery(decoded)&&decoded.TriangleEvidence==null&&MatchesBinMesh(decoded,splits,binTotal)&&
+                ValidRigidSkin(r,skins[0],vertices,decoded,splits.Count))
+            {
+                int extra=decoded==selected?1:0;
+                if(extra==0||(decoded.SelectorMax==0&&decoded.SelectorNonRowCount==0))
+                    recovery.Votes.Add(keyBase+"|"+decoded.PrimitiveMask,extra);
             }
             if(decodeSkin && skin)
             {
@@ -408,6 +527,37 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
             }
             return decoded;
+        }
+
+        static bool HasRecovery(Geometry g) => g.NormalEvidence!=null||g.CountRecoveryEvidence!=null;
+
+        static bool ValidRigidSkin(RwImportReader r,RwImportReader.Chunk skin,int vertices,Geometry geometry,int splits)
+        {
+            try
+            {
+                var data=GameCubeSkinDecoder.ReadSkin(r,skin,vertices,geometry.SourcePositionIndices,geometry.MatrixSelectors,splits);
+                return data.UsedBones.Length==1&&data.SourceWeights.Length==vertices&&
+                    data.Layout.StartsWith("single-bone rigid",StringComparison.Ordinal);
+            }
+            catch(InvalidDataException) { return false; }
+        }
+
+        // Same clump only; do not infer from file/path names or from other archive variants.
+        static string SiblingKey(RwImportReader r,List<RwImportReader.Chunk> skins,List<Section> sections,uint flags,uint binFlags,uint stamp)
+        {
+            if(skins.Count!=1) return null;
+            try
+            {
+                var inner=r.At(skins[0].Start,skins[0].End);
+                if(inner.Type!=1||r.U32(inner.Start,true,inner.End)!=6) return null;
+                int p=inner.Start+4;
+                r.Need(p,4,inner.End);
+                if(r.Data[p]<1||r.Data[p+1]!=1||r.Data[p+2]!=1||r.Data[p+3]!=0) return null;
+                var key=new List<string>();
+                foreach(var a in sections) key.Add(a.Kind+":"+a.Stride+":"+a.IndexBytes+":"+a.DescriptorTag);
+                return flags+"|"+binFlags+"|"+stamp+"|"+r.Data[p]+"|"+string.Join(",",key);
+            }
+            catch(InvalidDataException) { return null; }
         }
 
         static bool MatchesBinMesh(Geometry geometry,List<Split> splits,uint declaredTotal)
@@ -541,7 +691,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         static Geometry ReadLists(RwImportReader r,int body,List<Section> sections,List<Split> splits,
-            MaterialInfo[] materials,int position,int expected,int extra,bool skin,uint binTotal)
+            MaterialInfo[] materials,int position,int expected,int extra,bool skin,uint binTotal,Recovery recovery)
         {
             var g=new Geometry { Materials=materials,Indices=new List<int>[materials.Length],HasSkin=skin };
             for(int i=0;i<g.Indices.Length;i++) g.Indices[i]=new List<int>();
@@ -562,6 +712,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     if(op==0) { g.PaddingBytes++; continue; }
                     g.PrimitiveCount++;
                     if(op!=0x98 && op!=0x90 && op!=0xA0) throw new InvalidDataException("Unsupported GX primitive 0x"+op.ToString("X")+" in split "+splitIndex+" @0x"+(p-1).ToString("X"));
+                    g.PrimitiveMask|=op==0x98?1:op==0x90?2:4;
                     int count=r.U16(p,end); p+=2;
                     if(count<3 || (op==0x90 && count%3!=0) || (cornerBudget+=count)>1500000)
                         throw new InvalidDataException("Invalid GX corner count.");
@@ -610,7 +761,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                                     switch(a.Kind)
                                     {
                                         case 9:g.Positions.Add(r.Vec3(at,false,stop));break;
-                                        case 10:g.Normals.Add(r.Vec3(at,false,stop));break;
+                                        case 10:
+                                            try { g.Normals.Add(r.Vec3(at,false,stop)); }
+                                            catch(InvalidDataException ex) when(recovery.Normals&&ex.Message.StartsWith("Non-finite coordinate",StringComparison.Ordinal))
+                                            { g.InvalidNormals++; g.Normals.Add(Vector3.zero); }
+                                            break;
                                         case 11:g.Colors.Add(new Color32(r.Data[at],r.Data[at+1],r.Data[at+2],r.Data[at+3]));break;
                                         case 13:g.UV.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
                                         case 14:g.UV2.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
@@ -651,10 +806,25 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     g.RawTriangles==expected && binMatches)
                     g.TriangleEvidence="Declared "+expected+" equals raw strip triangles; "+g.DegenerateTriangles+
                         " repeated-position strip degenerates omitted; BinMesh split/total corner counts match.";
+                else if(recovery.Counts && triangleCount>0 && expected>0 && triangleCount<expected &&
+                    (long)(expected-triangleCount)*100<=5L*expected && onlyStripDegenerates && g.DegenerateTriangles>0)
+                {
+                    // This is recovery, not an exact match: retain only triangles
+                    // actually contained in the fully bounded display list.
+                    g.CountRecoveryEvidence="Recovered display list with triangle-count discrepancy: decoded="+triangleCount+
+                        ", declared="+expected+", raw="+g.RawTriangles+", degenerate="+g.DegenerateTriangles+
+                        ", BinMesh exact="+binMatches+". No missing triangles reconstructed.";
+                }
                 else
                     throw new InvalidDataException("Decoded triangle count "+triangleCount+" differs from declared "+expected+
                         "; raw="+g.RawTriangles+", degenerate="+g.DegenerateTriangles+
                         ", only strip degenerates="+onlyStripDegenerates+", BinMesh exact="+binMatches+".");
+            }
+            if(g.InvalidNormals>0)
+            {
+                g.Normals.Clear();
+                g.NormalEvidence="Invalid normal attribute: "+g.InvalidNormals+
+                    " non-finite expanded normals; recalculate normals from validated positions/triangles.";
             }
             return g;
         }

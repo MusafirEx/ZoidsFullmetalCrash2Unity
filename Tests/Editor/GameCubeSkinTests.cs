@@ -65,6 +65,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 byte[] counts=splitFooter==2?BE(2,1,runs):LE(2,1,runs);
                 byte[] remap=multi?new byte[]{1,0}:new byte[]{255,0};
                 if(splitFooter==4) remap=multi?new byte[]{0,1}:new byte[]{255,2};
+                if(splitFooter==6) remap=new byte[]{0,0};
                 byte[] ranges=new byte[]{0,(byte)runs};
                 byte[] boneRuns=multi?new byte[]{0,1,1,1}:new byte[]{1,1};
                 if(splitFooter==5) boneRuns[0]=2;
@@ -312,11 +313,19 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         [Test]
-        public void MultiBoneFooterRejectsDifferentPaletteOrder()
+        public void MultiBoneFooterUsesValidatedRemapInsteadOfUsedBoneOrder()
         {
             var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:1,splitFooter:4),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            CollectionAssert.AreEqual(new[]{1,0,1},g.Skin.SourceWeights.Select(w=>w.boneIndex0));
+        }
+
+        [Test]
+        public void MultiBoneFooterRejectsDuplicateRemapSlots()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:1,splitFooter:6),true).Geometries.Single();
             Assert.IsNull(g.Skin);
-            StringAssert.Contains("palette order differs",g.SkinIssue);
+            StringAssert.Contains("bone/remap conflict",g.SkinIssue);
         }
     }
 }

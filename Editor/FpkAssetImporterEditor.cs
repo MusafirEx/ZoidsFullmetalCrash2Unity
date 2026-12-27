@@ -201,6 +201,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             {
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("modelScale"),new GUIContent("Scale Factor"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("mirrorX"),new GUIContent("Mirror X"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("gxAmbiguityMode"),new GUIContent("GX Ambiguity Mode"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("recoverInvalidNormals"),new GUIContent("Recover Invalid Normals"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("recoverTriangleCounts"),new GUIContent("Recover Triangle Counts"));
             }
             if(editable&&serializedObject.FindProperty("mode").enumValueIndex==(int)FpkImportMode.SelectedEntries)
                 EntryPopup("dffEntry","DFF entry",".dff");
@@ -211,6 +214,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             EditorGUILayout.LabelField("MeshRenderers",statics.Length.ToString());
             EditorGUILayout.LabelField("SkinnedMeshRenderers",skinned.Length.ToString());
             if(importedRoot==null) EditorGUILayout.HelpBox("No model is present in the last applied import.",MessageType.Info);
+            if(importReport!=null)
+            {
+                string warning=importReport.text.Split('\n').FirstOrDefault(x=>x.StartsWith("Recovery warnings: ",StringComparison.Ordinal));
+                if(warning!=null && warning.Trim()!="Recovery warnings: 0")
+                    EditorGUILayout.HelpBox(warning+" — review the imported geometry and the detailed ImportReport.",MessageType.Warning);
+            }
             meshSearch=EditorGUILayout.TextField("Search meshes",meshSearch);
             DrawBoundedAssets(meshes,meshSearch,x=>x.vertexCount+" vertices | "+x.subMeshCount+" submeshes");
         }

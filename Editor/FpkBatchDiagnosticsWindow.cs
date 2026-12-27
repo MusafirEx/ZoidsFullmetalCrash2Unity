@@ -20,7 +20,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         sealed class ScanState
         {
-            public int Payloads, PayloadFailures, Skipped, Geometries, GeometryFailures, SkinFallbacks, Resolved, StripBudgetMatches, SplitFooterMatches;
+            public int Payloads, PayloadFailures, Skipped, Geometries, GeometryFailures, SkinFallbacks, Resolved, StripBudgetMatches, SplitFooterMatches, NormalRecoveries, CountRecoveries, ContextualLayouts;
             public long Bytes;
             public bool Cancelled, DetailsCapped;
             public readonly StringBuilder Details = new StringBuilder();
@@ -119,6 +119,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             string oldReport = lastResult != null ? lastResult.text : "";
             string failure = ReportFailure(oldReport);
             bool partial = oldReport.IndexOf("\nImport partially succeeded.", StringComparison.Ordinal) >= 0;
+            string recoveryLine=oldReport.Split('\n').FirstOrDefault(x=>x.StartsWith("Recovery warnings: ",StringComparison.Ordinal));
+            bool recovered=recoveryLine!=null && recoveryLine.Trim()!="Recovery warnings: 0";
             bool oldSuccess = oldReport.IndexOf("\nImport succeeded.", StringComparison.Ordinal) >= 0;
             using (var stream = File.OpenRead(path))
             {
@@ -150,6 +152,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     importer != null && importer.mode == FpkImportMode.ManifestOnly, importer != null && importer.authorized,
                     dff, txd, chosenDff, chosenTxd, configurationError, failure, oldSuccess);
                 if (mainType == typeof(GameObject) && partial) status = "Partial model present";
+                else if (mainType == typeof(GameObject) && recovered) status = "Recovered model present";
                 var line = new StringBuilder(path).Append(" | ").Append(status)
                     .Append(" | main=").Append(mainType == null ? "(none)" : mainType.Name)
                     .Append(" | entries=").Append(archive.Entries.Count).Append(", DFF=").Append(dff)
@@ -157,7 +160,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     .Append(", empty=").Append(empty).Append(", compressed=").Append(compressed);
                 if (importer != null)
                     line.Append(" | mode=").Append(importer.mode).Append(", permission=").Append(importer.authorized)
-                        .Append(", skin=").Append(importer.experimentalSkinning).Append(", keep valid DFF=").Append(importer.keepValidModelEntries).Append(", selected DFF/TXD=").Append(chosenDff).Append('/').Append(chosenTxd);
+                        .Append(", skin=").Append(importer.experimentalSkinning).Append(", GX mode=").Append(importer.gxAmbiguityMode)
+                        .Append(", recover normals=").Append(importer.recoverInvalidNormals).Append(", recover counts=").Append(importer.recoverTriangleCounts).Append(", keep valid DFF=").Append(importer.keepValidModelEntries).Append(", selected DFF/TXD=").Append(chosenDff).Append('/').Append(chosenTxd);
+                if(recovered) line.Append(" | ").Append(Short(recoveryLine));
                 if (partial)
                 {
                     string skippedLine = oldReport.Split('\n').FirstOrDefault(x=>x.StartsWith("DFF entries skipped: ",StringComparison.Ordinal));
@@ -167,7 +172,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if (failure.Length > 0) line.Append(" | previous report: ").Append(failure);
                 if (!checkPayloads) return line.ToString();
                 int before = state.Payloads, failures = state.PayloadFailures, skipped = state.Skipped;
-                int geometry = state.Geometries, geometryFailures = state.GeometryFailures, skinFallbacks = state.SkinFallbacks, resolved = state.Resolved, stripBudgets = state.StripBudgetMatches, splitFooters = state.SplitFooterMatches;
+                int geometry = state.Geometries, geometryFailures = state.GeometryFailures, skinFallbacks = state.SkinFallbacks, resolved = state.Resolved, stripBudgets = state.StripBudgetMatches, splitFooters = state.SplitFooterMatches, normalRecoveries = state.NormalRecoveries, countRecoveries = state.CountRecoveries, contextual = state.ContextualLayouts;
                 string firstIssue = "";
                 for (int i = 0; i < archive.Entries.Count; i++)
                 {
@@ -192,17 +197,22 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         string ext = Path.GetExtension(entry.Name).ToLowerInvariant();
                         if (ext == ".dff")
                         {
-                            var audit = GameCubeMeshDecoder.AuditGeometryLayouts(data);
+                            var audit = GameCubeMeshDecoder.AuditGeometryLayouts(data,true,4096,
+                                importer!=null?importer.gxAmbiguityMode:GxAmbiguityMode.Strict,
+                                importer!=null&&importer.recoverInvalidNormals,importer!=null&&importer.recoverTriangleCounts);
                             state.Geometries += audit.Checked;
                             state.GeometryFailures += audit.Failed;
                             state.SkinFallbacks += audit.SkinFallbacks;
                             state.Resolved += audit.EvidenceResolved;
                             state.StripBudgetMatches += audit.StripBudgetMatches;
                             state.SplitFooterMatches += audit.SplitFooterMatches;
+                            state.NormalRecoveries += audit.NormalRecoveries;
+                            state.CountRecoveries += audit.CountRecoveries;
+                            state.ContextualLayouts += audit.ContextualLayouts;
                             if (audit.Failed > 0) state.PayloadFailures++;
                             state.Detail(subject + ": geometry checked=" + audit.Checked + "/" + audit.Declared +
                                 ", valid=" + audit.Valid + ", failed=" + audit.Failed + ", skin layout fallbacks=" + audit.SkinFallbacks +
-                                ", evidence-resolved=" + audit.EvidenceResolved + ", strip budgets=" + audit.StripBudgetMatches + ", split footers=" + audit.SplitFooterMatches + ", capped=" + audit.Truncated);
+                                ", evidence-resolved=" + audit.EvidenceResolved + ", strip budgets=" + audit.StripBudgetMatches + ", split footers=" + audit.SplitFooterMatches + ", normal recovery=" + audit.NormalRecoveries + ", count recovery=" + audit.CountRecoveries + ", contextual=" + audit.ContextualLayouts + ", capped=" + audit.Truncated);
                             foreach (string issue in audit.Issues) state.Detail("  " + Short(issue, 1000));
                             if (audit.Issues.Count > 0 && firstIssue.Length == 0) firstIssue = Short(audit.Issues[0], 250);
                         }
@@ -233,7 +243,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     .Append(", skin layout fallbacks=").Append(state.SkinFallbacks - skinFallbacks)
                     .Append(", evidence-resolved=").Append(state.Resolved - resolved)
                     .Append(", strip budgets=").Append(state.StripBudgetMatches - stripBudgets)
-                    .Append(", split footers=").Append(state.SplitFooterMatches - splitFooters);
+                    .Append(", split footers=").Append(state.SplitFooterMatches - splitFooters)
+                    .Append(", normal recovery=").Append(state.NormalRecoveries-normalRecoveries)
+                    .Append(", count recovery=").Append(state.CountRecoveries-countRecoveries)
+                    .Append(", contextual=").Append(state.ContextualLayouts-contextual);
                 if (firstIssue.Length > 0) line.Append(" | check: ").Append(firstIssue);
                 return line.ToString();
             }
@@ -319,7 +332,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 header.AppendLine("Read-only checks: payloads attempted=" + state.Payloads + ", failed=" + state.PayloadFailures +
                     ", budget-skipped=" + state.Skipped + ", bytes budget used=" + state.Bytes + ", geometries checked=" + state.Geometries +
                     ", geometry failures=" + state.GeometryFailures + ", skin layout fallbacks=" + state.SkinFallbacks +
-                    ", GX ambiguities resolved=" + state.Resolved + ", strip triangle budgets=" + state.StripBudgetMatches + ", split-skin footers=" + state.SplitFooterMatches)
+                    ", GX ambiguities resolved=" + state.Resolved + ", strip triangle budgets=" + state.StripBudgetMatches + ", split-skin footers=" + state.SplitFooterMatches +
+                    ", normal recoveries=" + state.NormalRecoveries + ", count recoveries=" + state.CountRecoveries +
+                    ", contextual layouts=" + state.ContextualLayouts)
                     .AppendLine("DFF checks are per-geometry, not a full clump, HAnim hierarchy or renderer-binding audit. TXD checks are header/mip budgets, not pixel rendering. ANM is metadata only.");
             if (scanned > MaxConsoleFiles) header.AppendLine("Console limited to first " + MaxConsoleFiles + " archives. Copy/save all summaries.");
             if (state.DetailsCapped) header.AppendLine("Payload detail text capped; summary counts are retained.");
