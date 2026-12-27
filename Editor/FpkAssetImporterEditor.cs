@@ -74,7 +74,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 else EditorGUILayout.HelpBox("Attempts all non-empty DFF/TXD entries, within the archive budgets. Unsupported entries cause a diagnostic-only result; ANM and other file types are not imported.", MessageType.Info);
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("mirrorX"));
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("shareIdenticalMaterials"));
-                EditorGUILayout.HelpBox("Mesh is static: skin weights and animation are not applied. Materials share identical supported settings; source blending and effects are not decoded.", MessageType.Warning);
+                var skinning=serializedObject.FindProperty("experimentalSkinning");
+                EditorGUILayout.PropertyField(skinning, new GUIContent("Experimental Skinning"));
+                EditorGUILayout.HelpBox(skinning.boolValue
+                    ? "Attempts strict native GameCube Skin/HAnim binding. Invalid or unmatched skin layouts remain static with a reason in the import report. ANM is not imported."
+                    : "Mesh is static: skin weights are disabled. Animation is not imported. Materials share identical supported settings.",
+                    MessageType.Warning);
                 var authorized = serializedObject.FindProperty("authorized");
                 authorized.boolValue = EditorGUILayout.ToggleLeft("I have permission to import and use these assets.", authorized.boolValue);
                 if (!authorized.boolValue) EditorGUILayout.HelpBox("Until permission is confirmed, only the archive manifest is imported.", MessageType.Info);

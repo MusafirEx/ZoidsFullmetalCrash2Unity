@@ -9,7 +9,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
     public sealed class GameCubeImportWindow : EditorWindow
     {
         string dff="",txd="";
-        bool mirrorX=true,authorized,shareIdenticalMaterials=true;
+        bool mirrorX=true,authorized,shareIdenticalMaterials=true,experimentalSkinning;
         string status="";
         [MenuItem("Tools/Zoids Full Metal Crash/RenderWare GameCube Import (Preview)")]
         static void Open() => GetWindow<GameCubeImportWindow>("GameCube Import");
@@ -33,6 +33,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             FileRow("DFF","dff",ref dff); FileRow("TXD","txd",ref txd);
             mirrorX=EditorGUILayout.Toggle("Mirror X (handedness)",mirrorX);
             shareIdenticalMaterials=EditorGUILayout.Toggle("Share identical materials",shareIdenticalMaterials);
+            experimentalSkinning=EditorGUILayout.Toggle("Experimental Skinning",experimentalSkinning);
             authorized=EditorGUILayout.ToggleLeft("I have permission to import and use these assets.",authorized);
             bool hasInput=!string.IsNullOrWhiteSpace(dff)||!string.IsNullOrWhiteSpace(txd);
             using(new EditorGUI.DisabledScope(!authorized || !hasInput))
@@ -67,7 +68,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 byte[] modelBytes=string.IsNullOrWhiteSpace(dff)?null:Read(dff);
                 byte[] textureBytes=string.IsNullOrWhiteSpace(txd)?null:Read(txd);
                 string inputName=modelBytes==null?txd:dff;
-                var model=modelBytes==null?null:GameCubeMeshDecoder.Decode(modelBytes);
+                var model=modelBytes==null?null:GameCubeMeshDecoder.Decode(modelBytes,experimentalSkinning);
                 var images=textureBytes==null?new List<GameCubeTextureDecoder.Image>():GameCubeTextureDecoder.Decode(textureBytes);
                 if(model==null && images.Count==0) throw new InvalidDataException("No importable content.");
                 string name=Clean(Path.GetFileNameWithoutExtension(inputName));
@@ -88,6 +89,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     var t=image.CreateTexture(); Save(t,textureFolder,image.Name,".asset"); textures.Add(image.Name,t);
                 }
                 bool skin=false;
+                int skinned=0,skinFallbacks=0;
+                long skinWork=0;
                 GameObject prefab=null;
                 if(model!=null)
                 {
@@ -131,10 +134,28 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             materials[i][j]=m;
                         }
                     }
+                    int hierarchyCount=0;
+                    foreach(var f in model.Frames) if(f.HAnimNodeIds!=null) hierarchyCount++;
                     for(int i=0;i<model.Atomics.Count;i++)
                     {
                         var a=model.Atomics[i]; var obj=new GameObject("Atomic_"+i);
                         obj.transform.SetParent(frames[a.Frame],false);
+                        var g=model.Geometries[a.Geometry];
+                        if(experimentalSkinning && g.HasSkin)
+                        {
+                            skinWork+=(long)model.Frames.Count*Math.Max(1,hierarchyCount);
+                            string reason;
+                            if(skinWork>16777216) reason="Skin binding work budget exceeded.";
+                            else if(GameCubeSkinBinding.TryApply(model,g,meshes[a.Geometry],frames,root.transform,a.Frame,
+                                obj,materials[a.Geometry],mirrorX,out reason))
+                            {
+                                skinned++;
+                                EditorUtility.SetDirty(meshes[a.Geometry]);
+                                continue;
+                            }
+                            skinFallbacks++;
+                            if(skinFallbacks<=40) Debug.LogWarning("[RW GC Skin] Atomic "+i+": "+reason);
+                        }
                         obj.AddComponent<MeshFilter>().sharedMesh=meshes[a.Geometry];
                         obj.AddComponent<MeshRenderer>().sharedMaterials=materials[a.Geometry];
                     }
@@ -145,7 +166,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 Selection.activeObject=prefab!=null?(UnityEngine.Object)prefab:AssetDatabase.LoadAssetAtPath<DefaultAsset>(folder);
                 status="Imported to "+folder+". Textures: "+images.Count+", meshes: "+(model?.Geometries.Count??0)+
                     ". Base mip only; materials use opaque Lit shading."+
-                    (skin?" Skin data detected but NOT applied: static geometry only, pose may differ.":"")+
+                    (experimentalSkinning?" Skinned atomics: "+skinned+"; skin fallbacks: "+skinFallbacks+".":
+                    skin?" Skin data detected but NOT applied: enable Experimental Skinning.":"")+
                     (missing.Count>0?" Unresolved textures: "+string.Join(", ",missing):"");
                 Debug.Log("[RW GC] "+status);
             }

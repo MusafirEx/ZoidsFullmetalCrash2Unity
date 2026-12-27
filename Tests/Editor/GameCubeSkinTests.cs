@@ -1,0 +1,165 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using NUnit.Framework;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace MusafirEx.ZoidsFullmetalCrash2Unity
+{
+    public class GameCubeSkinTests
+    {
+        const uint Stamp=0x1C020037;
+        static byte[] Cat(params byte[][] parts) => parts.SelectMany(p=>p).ToArray();
+        static byte[] LE(params uint[] words) => words.SelectMany(w=>new[]{(byte)w,(byte)(w>>8),(byte)(w>>16),(byte)(w>>24)}).ToArray();
+        static byte[] BE(params uint[] words) => words.SelectMany(w=>new[]{(byte)(w>>24),(byte)(w>>16),(byte)(w>>8),(byte)w}).ToArray();
+        static byte[] BF(params float[] v) => BE(v.Select(x=>BitConverter.ToUInt32(BitConverter.GetBytes(x),0)).ToArray());
+        static byte[] LF(params float[] v) => LE(v.Select(x=>BitConverter.ToUInt32(BitConverter.GetBytes(x),0)).ToArray());
+        static byte[] Chunk(uint type,params byte[][] content)
+        {
+            byte[] body=Cat(content);
+            return Cat(LE(type,(uint)body.Length,Stamp),body);
+        }
+        static byte[] S(string name)=>Cat(Encoding.ASCII.GetBytes(name),new byte[]{0});
+        static byte[] Frame(float x,int parent)=>Cat(LF(1,0,0,0,1,0,0,0,1,x,0,0),LE(unchecked((uint)parent),0));
+        static byte[] Inv(float x)=>BF(1,0,0,0,0,1,0,0,0,0,1,0,x,0,0,1);
+
+        // Independent synthetic two-bone strip/list with a UV seam at source position zero.
+        // No source-game geometry, texture or animation is included.
+        internal static byte[] MakeModel(bool rigid=false,bool badBind=false,bool badWeight=false,bool clumpSpace=false)
+        {
+            var display=new byte[32];
+            byte[] commands={0x90,0,6,0,0,1,1,2,2,0,3,2,2,1,1};
+            commands.CopyTo(display,0);
+            byte[] header=Cat(new byte[8],BE(2),BE(32),new byte[]{9,12,2,0},
+                BE(68),new byte[]{13,8,2,0},BE(0,32));
+            byte[] gx=Cat(display,BF(0,0,0,1,0,0,0,1,0),BF(0,0,1,0,0,1,0.5f,0.5f));
+            byte[] skinBody=rigid?Cat(new byte[]{2,1,1,0,1},Inv(0),Inv(badBind?-3:-1)):
+                Cat(new byte[]{2,2,2,0,0,1},new byte[]{0,1,1,0,0,1},
+                    new byte[]{(byte)(badWeight?80:128),0,128,0,64,64},Inv(0),Inv(badBind?-3:-1));
+            var material=Chunk(7,Chunk(1,LE(0,0xffffffff,0,0)),Chunk(3));
+            var geometry=Chunk(0xf,Chunk(1,LE(0x01000000,2,3,1)),
+                Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
+                Chunk(3,Chunk(0x50e,LE(0,1,6,6,0)),
+                    Chunk(0x510,Chunk(1,LE(6,(uint)header.Length,(uint)gx.Length),header,gx)),
+                    Chunk(0x116,Chunk(1,LE(6),skinBody))));
+            // HAnim records deliberately out of node-index order.
+            return Chunk(0x10,Chunk(1,LE(1,0,0)),
+                Chunk(0x0e,Chunk(1,LE(2),Frame(0,-1),Frame(1,0)),
+                    Chunk(3,Chunk(0x253F2FE,S("root joint")),Chunk(0x11e,LE(0x100,10,2,0,36,11,1,0,10,0,0))),
+                    Chunk(3,Chunk(0x253F2FE,S("child joint")),Chunk(0x11e,LE(0x100,11,0)))),
+                Chunk(0x1a,Chunk(1,LE(1)),geometry),
+                Chunk(0x14,Chunk(1,LE(clumpSpace?1u:0u,0,4,0)),Chunk(3)),Chunk(3));
+        }
+
+        [Test]
+        public void HAnimIndexMappingAndSeamWeights()
+        {
+            var model=GameCubeMeshDecoder.Decode(MakeModel(),true);
+            var geometry=model.Geometries.Single();
+            Assert.IsNotNull(geometry.Skin,geometry.SkinIssue);
+            CollectionAssert.AreEqual(new[]{10,11},model.Frames[0].HAnimNodeIds);
+            CollectionAssert.AreEqual(new[]{0,1,2,0},geometry.SourcePositionIndices);
+            Assert.AreEqual(3,geometry.Skin.SourceWeights.Length);
+            var weights=GameCubeSkinDecoder.ExpandWeights(geometry.Skin,geometry.SourcePositionIndices);
+            Assert.AreEqual(4,weights.Length);
+            Assert.AreEqual(0,weights[0].boneIndex0);
+            Assert.AreEqual(1,weights[1].boneIndex0);
+            Assert.AreEqual(0.5f,weights[2].weight0);
+            Assert.AreEqual(0.5f,weights[2].weight1);
+            Assert.AreEqual(weights[0].boneIndex0,weights[3].boneIndex0);
+            Assert.AreEqual(weights[0].weight0,weights[3].weight0);
+            Assert.AreEqual(-1f,geometry.Skin.InverseBindMatrices[1].m03);
+        }
+
+        [Test]
+        public void RigidSkinDoesNotRequirePerVertexArrays()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(rigid:true),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            foreach(var weight in g.Skin.SourceWeights)
+            {
+                Assert.AreEqual(1,weight.boneIndex0);
+                Assert.AreEqual(1f,weight.weight0);
+            }
+        }
+
+        [Test]
+        public void InvalidSkinDoesNotDiscardStaticGeometry()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(badWeight:true),true).Geometries.Single();
+            Assert.IsTrue(g.HasSkin);
+            Assert.IsNull(g.Skin);
+            StringAssert.Contains("weight sum",g.SkinIssue);
+            Assert.AreEqual(4,g.Positions.Count);
+            Assert.AreEqual(6,g.Indices[0].Count);
+        }
+
+        [TestCase(false,false)]
+        [TestCase(true,false)]
+        [TestCase(false,true)]
+        [TestCase(true,true)]
+        public void BindposeAndRendererValidation(bool mirror,bool clumpSpace)
+        {
+            var model=GameCubeMeshDecoder.Decode(MakeModel(clumpSpace:clumpSpace),true);
+            var g=model.Geometries.Single();
+            var root=new GameObject("Synthetic Root");
+            root.transform.position=new Vector3(3,5,7);
+            var frames=new[]{new GameObject("Synthetic Joint 0").transform,new GameObject("Synthetic Joint 1").transform};
+            frames[0].SetParent(root.transform,false); frames[1].SetParent(frames[0],false);
+            frames[1].localPosition=new Vector3(mirror?-1:1,0,0);
+            var atomic=new GameObject("Synthetic Atomic");
+            int frame=model.Atomics[0].Frame;
+            atomic.transform.SetParent(frames[frame],false);
+            Mesh mesh=g.CreateMesh(mirror),baked=new Mesh();
+            try
+            {
+                Assert.IsTrue(GameCubeSkinBinding.TryApply(model,g,mesh,frames,root.transform,frame,atomic,
+                    new Material[0],mirror,out string reason),reason);
+                var renderer=atomic.GetComponent<SkinnedMeshRenderer>();
+                Assert.IsNotNull(renderer);
+                Assert.AreEqual(frames[0],renderer.rootBone);
+                CollectionAssert.AreEqual(frames,renderer.bones);
+                Assert.AreEqual(2,mesh.bindposes.Length);
+                Assert.AreEqual(4,mesh.boneWeights.Length);
+                Assert.AreEqual(mirror?1:-1,mesh.bindposes[1].m03,0.001f);
+                Assert.AreEqual(root.transform.position.x,atomic.transform.position.x,0.001f);
+                Assert.AreEqual(frames[frame],atomic.transform.parent);
+                if(!clumpSpace)
+                {
+                    // A test-only bone displacement proves weights are applied, not merely stored.
+                    float before=mesh.vertices[1].x;
+                    frames[1].localPosition+=Vector3.right;
+                    renderer.BakeMesh(baked);
+                    Assert.AreEqual(before+1f,baked.vertices[1].x,0.001f);
+                    Assert.AreEqual(mesh.vertices[2].x+0.5f,baked.vertices[2].x,0.001f);
+                }
+            }
+            finally { Object.DestroyImmediate(root); Object.DestroyImmediate(mesh); Object.DestroyImmediate(baked); }
+        }
+
+        [Test]
+        public void InconsistentBindPoseFallsBackWithoutRenderer()
+        {
+            var model=GameCubeMeshDecoder.Decode(MakeModel(badBind:true),true);
+            var g=model.Geometries.Single();
+            var root=new GameObject("Synthetic Root");
+            var frame0=new GameObject("Synthetic Joint 0").transform;
+            var frame1=new GameObject("Synthetic Joint 1").transform;
+            frame0.SetParent(root.transform,false); frame1.SetParent(frame0,false); frame1.localPosition=Vector3.right;
+            var obj=new GameObject("Synthetic Atomic"); obj.transform.SetParent(frame0,false);
+            var mesh=g.CreateMesh(false);
+            try
+            {
+                Assert.IsFalse(GameCubeSkinBinding.TryApply(model,g,mesh,new[]{frame0,frame1},root.transform,0,obj,
+                    new Material[0],false,out string reason));
+                StringAssert.Contains("Inverse bind",reason);
+                Assert.IsNull(obj.GetComponent<SkinnedMeshRenderer>());
+                Assert.AreEqual(0,mesh.bindposes.Length);
+                Assert.AreEqual(Vector3.zero,obj.transform.localPosition);
+            }
+            finally { Object.DestroyImmediate(root); Object.DestroyImmediate(mesh); }
+        }
+    }
+}

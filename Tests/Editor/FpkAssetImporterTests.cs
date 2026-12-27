@@ -86,6 +86,38 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         [Test]
+        public void AuthorizedExperimentalSkinningEmbedsRigInSameArchive()
+        {
+            string folder="Assets/FpkSkinSyntheticTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string path=folder+"/rig.fpk";
+            byte[] original=MakeFpk(("synthetic/rig_model.dff",GameCubeSkinTests.MakeModel()));
+            try
+            {
+                File.WriteAllBytes(path,original);
+                AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
+                var importer=AssetImporter.GetAtPath(path) as FpkAssetImporter;
+                Assert.IsNotNull(importer);
+                importer.mode=FpkImportMode.SelectedEntries;
+                importer.authorized=true;
+                importer.experimentalSkinning=true;
+                importer.SaveAndReimport();
+                var root=AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Assert.IsNotNull(root);
+                var rig=root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Single();
+                Assert.AreEqual(2,rig.bones.Length);
+                Assert.AreEqual(4,rig.sharedMesh.boneWeights.Length);
+                Assert.AreEqual(path,AssetDatabase.GetAssetPath(rig.sharedMesh));
+                Assert.AreEqual(0,root.GetComponentsInChildren<MeshRenderer>(true).Length);
+                var report=AssetDatabase.LoadAllAssetsAtPath(path).OfType<TextAsset>().Single();
+                StringAssert.Contains("Skinned atomics: 1",report.text);
+                CollectionAssert.AreEqual(original,File.ReadAllBytes(path));
+                Assert.AreEqual(1,Directory.GetFiles(folder).Count(f=>!f.EndsWith(".meta",StringComparison.OrdinalIgnoreCase)));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
+
+        [Test]
         public void MaterialKeyDistinguishesTextureIdentityAndColor()
         {
             var a=new Color32(255,255,255,255);

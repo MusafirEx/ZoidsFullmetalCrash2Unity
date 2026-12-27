@@ -2,11 +2,11 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.6 — FPK as a Unity source container, with embedded static model, mesh, texture and shared material sub-assets.**
+**Version 0.1.0-preview.7 — FPK source container plus optional experimental native GameCube Skin/HAnim binding.**
 
 ## Install
 
-Unity 2022.3 LTS or later (target; preview.5 import was observed in Unity, preview.6 compilation and Edit Mode integration tests still need verification).
+Unity 2022.3 LTS or later (target; preview.6 import and material sharing were observed in Unity, preview.7 compilation and Edit Mode tests still need verification).
 
 Window → Package Manager → + → Add package from git URL:
 
@@ -40,27 +40,31 @@ PRS is based on public descriptions of Eighting archives. Preview.2 successfully
 
 The walker reads little-endian chunk headers, verifies root and parent bounds, counts known chunks and leaves unknown/plugin payloads opaque. Geometry flags/counts and selected structural words are diagnostic only, not decoded meshes. Reports are bounded; the tree preview may truncate while aggregate counts cover validated chunks. This diagnostic walker does not decode native platform asset data; the experimental FPK ScriptedImporter and standalone import window do. Preview.4 adds read-only checks for GameCube geometry section descriptors and display-list bounds, skin counts, texture native header and tiled mip byte budget, and ANM/HAnim header metadata. Parsed metadata is not proof of full mesh/pixel/keyframe decoding. An unsupported native layout produces a bounded diagnostic instead of aborting the chunk walk. See Unity Console `[ZFC RW]` messages after validation.
 
-## FPK as a Unity asset container (preview.6)
+## FPK as a Unity asset container
 
 For original or otherwise authorized local assets. Select an `.fpk` file directly in Unity's Project window. The FPK ScriptedImporter exposes these Inspector settings:
 
 1. **Import Mode** defaults to **Manifest Only** so installing the package does not decode every archive automatically. Choose **Selected Entries** for one explicitly selected DFF and/or TXD (automatic only if a single non-empty candidate exists), or **All Supported Entries** for all non-empty DFF/TXD entries within safety limits.
-2. Confirm permission to import/use these assets. Set **Mirror X** as desired (default on). **Share Identical Materials** defaults on.
+2. Confirm permission to import/use these assets. Set **Mirror X** as desired (default on). **Share Identical Materials** defaults on. **Experimental Skinning** defaults off, preserving the previous static workflow.
 3. Press **Apply**. Expand the FPK asset using the Project window foldout. Models (main GameObject when present), Mesh, Material, Texture2D, and an import-report TextAsset are registered under the same source asset path. A texture-only or manifest-only import uses the report as its main asset. The archive bytes are not modified; Unity stores imported objects in its normal Library artifact cache and importer settings in the FPK's `.meta` file. No separate `RW_*` folder or extracted source files are created.
 
 The material-sharing key is the supported rendered color (RGBA), resolved texture identity, and unresolved texture name when applicable. A single Lit shader is used for the current render pipeline. Materials with distinct supported properties are not merged. Original material effects and blending are still outside this decoder. Stable object identifiers are used for sub-assets on unchanged source and settings; externally edited embedded materials are not persistent overrides. Reimporting with changed parameters or material sharing can change subasset references. Create external editable variants only when deliberately needed.
 
 Multiple dictionaries prefer an exact model/dictionary path stem match; otherwise a unique texture name may be used. Ambiguous names are reported rather than picked arbitrarily. All-mode imports are bounded to 128 entries, 128 MiB unpacked input, 16M pixels, 2M output vertices and additional hierarchy/material budgets. Unsupported or malformed selected contents produce an import report without partial assets. ANM and other formats remain diagnostic only.
 
-The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing FPKs may reimport in manifest-only mode upon installing this version. No game assets are bundled.
+The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing and optional strict skinning rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing FPKs may reimport in manifest-only mode upon installing this version. No game assets are bundled.
 
 ## Experimental GameCube RenderWare decoder
 
 For original or otherwise authorized local assets. The same decoder is used by both import workflows.
 - The importer parses native float position, normal, UV/UV2 and color attributes with separate 8- or 16-bit indices, GX triangle lists/strips/fans and BinMesh material slots. It tries optional one-byte corner selectors and rejects ambiguous layouts or mismatched triangle counts. Frame hierarchy and representable local TRS are preserved. Unsupported platforms, attribute layouts and malformed bounds fail explicitly.
 - Texture support: GameCube C4/C8 with RGB565 or RGB5A3 palettes, tiled edge cropping, base mip decoded to RGBA32. Material texture names match case-insensitively. Alpha is preserved in texture pixels, but materials use opaque Lit shading; original blending, filtering, mipmaps and material effects are not reproduced.
-- **Static geometry only.** Native skin weights, skeletal binding, HAnim and ANM playback are not implemented. Skinned geometry may have an incorrect static pose; a warning is logged. The importer deliberately does not guess missing or unsupported data. No proprietary assets are supplied. No game-specific mesh or texture has been recreated or validated by this release.
-- Synthetic unit triangle and colored swatch tests cover corner index widths, optional selectors, handedness, texture palette alpha, C4 edge cropping and invalid chunk rejection. Preview.6 adds synthetic FPK importer integration tests for actual same-path sub-assets, optional material deduplication, unchanged archive bytes, stable local identifiers on reimport and no output folder. These Unity integration tests and compilation remain pending.
+- **Experimental Skinning (optional):** decodes the bounded GameCube native Skin layout with one rigid influence or up to four 1/128-quantized influences, inverse bind matrices and HAnim frame ID-to-node-index mapping. Source-position indices are retained across UV/normal seams so split Unity vertices inherit the same original weight. A skinned renderer is created only if a unique complete HAnim hierarchy and used inverse-bind matrices agree with the imported atomic, model-root or HAnim-root rest coordinate space (including optional X reflection). Unsupported or ambiguous Skin/HAnim layouts remain static, with a reason in the report. No missing bindposes or weights are invented. The experimental renderer uses four-bone quality and Update When Offscreen to avoid relying on unverified animation bounds. ANM playback, animation curves, original material effects and animated bounds are not implemented. Only synthetic inputs were created for this release; no proprietary assets are supplied.
+- Synthetic unit triangle and colored swatch tests cover corner index widths, optional selectors, handedness, texture palette alpha, C4 edge cropping and invalid chunk rejection. Preview.6 adds synthetic FPK importer integration tests for actual same-path sub-assets, optional material deduplication, unchanged archive bytes, stable local identifiers on reimport and no output folder. Preview.7 additionally adds original synthetic two-bone fixtures for rigid and blended weights, HAnim index ordering, UV seams, invalid weight fallback, mirrored/clump-relative bindposes, baked vertex displacement, and FPK sub-asset rig integration. These Unity integration tests and compilation remain pending.
+
+## Using experimental skinning
+
+Select an authorized FPK already configured for DFF import, enable **Experimental Skinning**, then Apply. Expand the FPK and inspect the main imported GameObject and ImportReport. A validated atomic uses a SkinnedMeshRenderer; unsupported or mismatched atomics retain a MeshFilter/MeshRenderer. The console reports the counts. Existing FPK settings and original archive bytes remain unchanged by the package update; the importer version is bumped to rebuild artifacts. Before enabling skinning, be aware that changing renderer types or source-space placement may affect overrides on existing instances. No AnimationClip is generated.
 
 ## Observations from Unity Project inventory
 

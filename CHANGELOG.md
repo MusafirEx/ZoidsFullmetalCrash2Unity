@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.7
+
+- Preview.6 verified in the connected Unity project: FPK imported as a GameObject and generated shared material, mesh and texture sub-assets without reported Console errors.
+- Optional experimental native GameCube Skin/HAnim decoder: rigid and up-to-four quantized influences, inverse bind matrices, exact HAnim node mapping, and original source-position indices across vertex seams.
+- Validate used inverse binds against known rest coordinate spaces before creating SkinnedMeshRenderer; ambiguous/unsupported data remains static with bounded per-atomic diagnostics. Off by default, source archives unchanged, importer version bumped. No ANM animation import yet.
+- Original synthetic rig fixtures and integration tests added; independent byte-layout checks passed, Unity compilation, runtime rendering and Edit Mode tests for this release are pending.
+
 ## 0.1.0-preview.6
 
 - Verified prior preview.5 produced a static imported model, meshes and textures without a reported Console error in the connected Unity project; visual accuracy and skinning were not verified.

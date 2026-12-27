@@ -1,8 +1,8 @@
 {
   "name": "com.musafirex.zoidsfullmetalcrash2unity",
-  "version": "0.1.0-preview.6",
+  "version": "0.1.0-preview.7",
   "displayName": "Zoids Full Metal Crash 2 Unity",
-  "description": "FPK ScriptedImporter with embedded authorized RenderWare static meshes, textures and shared materials, plus bounded format diagnostics.",
+  "description": "FPK ScriptedImporter with embedded authorized RenderWare meshes, textures, shared materials and optional validated experimental native skin binding.",
   "unity": "2022.3",
   "author": {
     "name": "MusafirEx",

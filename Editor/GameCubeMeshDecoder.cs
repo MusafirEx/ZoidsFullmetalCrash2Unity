@@ -17,6 +17,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public List<int>[] Indices;
             public MaterialInfo[] Materials;
             public bool HasSkin;
+            public GameCubeSkinDecoder.SkinData Skin;
+            public string SkinIssue;
+            // A corner can be split at a UV/normal seam; weights must follow the original position index.
+            public readonly List<int> SourcePositionIndices=new List<int>();
             public Mesh CreateMesh(bool mirrorX)
             {
                 var mesh=new Mesh { indexFormat=IndexFormat.UInt32 };
@@ -44,7 +48,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 return mesh;
             }
         }
-        public sealed class Frame { public string Name; public int Parent; public Matrix4x4 Local; }
+        public sealed class Frame
+        {
+            public string Name;
+            public int Parent;
+            public Matrix4x4 Local;
+            public int? HAnimId;
+            public int[] HAnimNodeIds;
+            public string HAnimIssue;
+        }
         public sealed class Atomic { public int Frame, Geometry; }
         public sealed class Model
         {
@@ -55,7 +67,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count; }
         sealed class Split { public int Offset, Size, Material; }
 
-        public static Model Decode(byte[] data)
+        public static Model Decode(byte[] data,bool decodeSkin=false)
         {
             var r=new RwImportReader(data);
             var clump=r.Root(0x10);
@@ -66,6 +78,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             if(count>4096) throw new InvalidDataException("Frame count limit exceeded.");
             r.Need(fs.Start+4,checked(count*56),fs.End);
             var names=new List<string>();
+            var frameExtensions=new List<RwImportReader.Chunk>();
             foreach(var ext in r.Children(frames))
             {
                 if(ext.Type!=3) continue;
@@ -73,6 +86,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 foreach(var plug in r.Children(ext))
                     if(plug.Type==0x253F2FE) name=r.Name(plug.Start,plug.Size,plug.End);
                 names.Add(name);
+                frameExtensions.Add(ext);
             }
             for(int i=0;i<count;i++)
             {
@@ -84,7 +98,27 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     Vector3 v=r.Vec3(p+12*j,true,fs.End);
                     matrix.SetColumn(j,new Vector4(v.x,v.y,v.z,j==3?1:0));
                 }
-                model.Frames.Add(new Frame { Name=i<names.Count && names[i].Length>0?names[i]:"Frame_"+i,Parent=parent,Local=matrix });
+                var frame=new Frame { Name=i<names.Count && names[i].Length>0?names[i]:"Frame_"+i,Parent=parent,Local=matrix };
+                if(decodeSkin && frameExtensions.Count==count)
+                {
+                    try
+                    {
+                        bool seen=false;
+                        foreach(var plug in r.Children(frameExtensions[i]))
+                            if(plug.Type==0x11E)
+                            {
+                                if(seen) throw new InvalidDataException("Multiple HAnim plugins on one frame.");
+                                seen=true;
+                                GameCubeSkinDecoder.ReadHAnim(r,plug,frame);
+                            }
+                    }
+                    catch(InvalidDataException ex)
+                    {
+                        frame.HAnimId=null; frame.HAnimNodeIds=null; frame.HAnimIssue=ex.Message;
+                    }
+                }
+                else if(decodeSkin) frame.HAnimIssue="Frame extensions cannot be associated unambiguously.";
+                model.Frames.Add(frame);
             }
             for(int i=0;i<count;i++)
             {
@@ -99,13 +133,22 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var gs=r.First(gl,1);
             int geomCount=r.Int(gs.Start,true,gs.End);
             if(geomCount>4096) throw new InvalidDataException("Geometry count limit exceeded.");
-            long cornerTotal=0;
+            long cornerTotal=0,skinSourceTotal=0;
             foreach(var c in r.Children(gl))
                 if(c.Type==0x0F)
                 {
-                    var g=ReadGeometry(r,c);
+                    var g=ReadGeometry(r,c,decodeSkin);
                     cornerTotal+=g.Positions.Count;
                     if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
+                    if(g.Skin!=null)
+                    {
+                        skinSourceTotal+=g.Skin.SourceWeights.Length;
+                        if(skinSourceTotal>2000000)
+                        {
+                            g.Skin=null;
+                            g.SkinIssue="Model source skin weight budget exceeded.";
+                        }
+                    }
                     model.Geometries.Add(g);
                 }
             if(model.Geometries.Count!=geomCount) throw new InvalidDataException("Geometry list count mismatch.");
@@ -152,7 +195,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return result;
         }
 
-        static Geometry ReadGeometry(RwImportReader r,RwImportReader.Chunk c)
+        static Geometry ReadGeometry(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin)
         {
             var s=r.First(c,1);
             uint flags=r.U32(s.Start,true,s.End);
@@ -163,7 +206,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var ext=r.First(c,3);
             var bin=r.First(ext,0x50E);
             var native=r.First(ext,0x510);
-            bool skin=false; foreach(var p in r.Children(ext)) if(p.Type==0x116) skin=true;
+            var skins=new List<RwImportReader.Chunk>();
+            foreach(var p in r.Children(ext)) if(p.Type==0x116) skins.Add(p);
+            bool skin=skins.Count>0;
             int numSplits=r.Int(bin.Start+4,true,bin.End);
             if(numSplits<1||numSplits>4096) throw new InvalidDataException("Invalid split count.");
             r.Need(bin.Start+12,8*numSplits,bin.End);
@@ -212,7 +257,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
                 if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
             }
-            Geometry decoded=null; string last="";
+            Geometry decoded=null; string last=""; bool ambiguousSkinIndices=false;
             // GX lists may carry an extra matrix selector per corner. Try both
             // layouts against declared triangle count, reject conflicting parses.
             for(int extra=0;extra<=1;extra++)
@@ -222,18 +267,31 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 catch(InvalidDataException e) { last=e.Message; continue; }
                 if(decoded!=null)
                 {
-                    if(!EqualGeometry(decoded,candidate)) throw new InvalidDataException("Ambiguous GX corner layout.");
+                    if(!EqualGeometry(decoded,candidate,false)) throw new InvalidDataException("Ambiguous GX corner layout.");
+                    if(decodeSkin&&skin&&!EqualGeometry(decoded,candidate,true)) ambiguousSkinIndices=true;
                 }
                 else decoded=candidate;
             }
             if(decoded==null) throw new InvalidDataException("Unsupported GX display list: "+last);
+            if(decodeSkin && skin)
+            {
+                try
+                {
+                    if(skins.Count!=1) throw new InvalidDataException("Multiple Skin plugins on one geometry.");
+                    if(ambiguousSkinIndices) throw new InvalidDataException("GX source position indices are ambiguous for skin weights.");
+                    decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices);
+                }
+                catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
+            }
             return decoded;
         }
 
-        static bool EqualGeometry(Geometry a,Geometry b)
+        static bool EqualGeometry(Geometry a,Geometry b,bool compareSourceIndices)
         {
             if(a.Positions.Count!=b.Positions.Count||a.Normals.Count!=b.Normals.Count||a.UV.Count!=b.UV.Count||a.UV2.Count!=b.UV2.Count||a.Colors.Count!=b.Colors.Count) return false;
-            for(int i=0;i<a.Positions.Count;i++) if(!a.Positions[i].Equals(b.Positions[i])) return false;
+            for(int i=0;i<a.Positions.Count;i++)
+                if(!a.Positions[i].Equals(b.Positions[i]) ||
+                   (compareSourceIndices && a.SourcePositionIndices[i]!=b.SourcePositionIndices[i])) return false;
             for(int i=0;i<a.Normals.Count;i++) if(!a.Normals[i].Equals(b.Normals[i])) return false;
             for(int i=0;i<a.UV.Count;i++) if(!a.UV[i].Equals(b.UV[i])) return false;
             for(int i=0;i<a.UV2.Count;i++) if(!a.UV2[i].Equals(b.UV2[i])) return false;
@@ -281,6 +339,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         if(!lookup.TryGetValue(key,out int id))
                         {
                             id=g.Positions.Count; lookup.Add(key,id);
+                            g.SourcePositionIndices.Add(values[position]);
                             for(int j=0;j<sections.Count;j++)
                             {
                                 var a=sections[j]; int at=body+a.Offset+values[j]*a.Stride, stop=at+a.Stride;

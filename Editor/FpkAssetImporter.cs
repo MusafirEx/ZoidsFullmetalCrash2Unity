@@ -13,7 +13,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
     public enum FpkImportMode { ManifestOnly, SelectedEntries, AllSupportedEntries }
 
     // The source archive is never rewritten. Import artifacts live in Unity's Library cache.
-    [ScriptedImporter(1, "fpk")]
+    [ScriptedImporter(2, "fpk")]
     public sealed class FpkAssetImporter : ScriptedImporter
     {
         public FpkImportMode mode = FpkImportMode.ManifestOnly;
@@ -24,6 +24,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         public int txdEntry = -2;
         public bool mirrorX = true;
         public bool shareIdenticalMaterials = true;
+        [Tooltip("Experimental native Skin/HAnim binding. Unverified layouts remain static.")]
+        public bool experimentalSkinning;
 
         internal const int MaxSelectedEntries = 128;
         const long MaxInputBytes = 128L * 1024 * 1024;
@@ -66,6 +68,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public readonly List<KeyValuePair<string, Object>> Objects = new List<KeyValuePair<string, Object>>();
             readonly HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
             public GameObject Root;
+            public int SkinnedAtomics, SkinFallbacks;
 
             public void Add(string id, Object obj)
             {
@@ -143,9 +146,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
 
             var dictionaries = new Dictionary<int, Dictionary<string, TextureRef>>();
-            long pixels = 0, vertices = 0;
+            long pixels = 0, vertices = 0, skinWork = 0;
             int materialSlotCount = 0, hierarchyObjects = 0;
             bool skin = false;
+            var skinNotes = new List<string>();
+            var successNotes = new List<string>();
             var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (int entry in txd)
             {
@@ -169,7 +174,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var shared = new Dictionary<string, Material>(StringComparer.Ordinal);
             foreach (int entry in dff)
             {
-                var model = GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry));
+                var model = GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning);
                 hierarchyObjects += model.Frames.Count + model.Atomics.Count + 1;
                 if (hierarchyObjects > 16384) throw new InvalidDataException("Archive hierarchy object budget exceeded.");
                 Transform parent = stage.Root.transform;
@@ -225,11 +230,30 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         mats[i][j] = material;
                     }
                 }
+                int hierarchyCount = model.Frames.Count(f => f.HAnimNodeIds != null);
                 for (int i = 0; i < model.Atomics.Count; i++)
                 {
                     var atomic = model.Atomics[i];
                     var obj = new GameObject("Atomic_" + i);
                     obj.transform.SetParent(frames[atomic.Frame], false);
+                    var g = model.Geometries[atomic.Geometry];
+                    if (experimentalSkinning && g.HasSkin)
+                    {
+                        skinWork += (long)model.Frames.Count * Math.Max(1, hierarchyCount);
+                        string reason;
+                        if (skinWork > 16777216) reason = "Archive skin binding work budget exceeded.";
+                        else if (GameCubeSkinBinding.TryApply(model, g, meshes[atomic.Geometry], frames, parent, atomic.Frame,
+                            obj, mats[atomic.Geometry], mirrorX, out reason))
+                        {
+                            stage.SkinnedAtomics++;
+                            if(successNotes.Count<20)
+                                successNotes.Add("DFF "+entry+", atomic "+i+": "+reason);
+                            continue;
+                        }
+                        stage.SkinFallbacks++;
+                        if (skinNotes.Count < 40)
+                            skinNotes.Add("DFF " + entry + ", atomic " + i + ": " + reason);
+                    }
                     obj.AddComponent<MeshFilter>().sharedMesh = meshes[atomic.Geometry];
                     obj.AddComponent<MeshRenderer>().sharedMaterials = mats[atomic.Geometry];
                 }
@@ -240,8 +264,18 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .Append(" | Textures: ").Append(SumAssetCount(stage, typeof(Texture2D)))
                 .Append(" | Material assets: ").Append(SumAssetCount(stage, typeof(Material)))
                 .Append(" (").Append(materialSlotCount).AppendLine(" slots).")
-                .AppendLine("Static native geometry; preserved frame hierarchy. Base mip only; opaque Lit materials.");
-            if (skin) report.AppendLine("Skin data detected but NOT applied; static geometry may not have the intended pose.");
+                .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.");
+            if (experimentalSkinning)
+            {
+                report.Append("Skinned atomics: ").Append(stage.SkinnedAtomics)
+                    .Append(" | Skin fallbacks to static: ").AppendLine(stage.SkinFallbacks.ToString());
+                foreach (var note in successNotes) report.AppendLine(note);
+                foreach (var note in skinNotes) report.AppendLine(note);
+                if (stage.SkinFallbacks > skinNotes.Count) report.AppendLine("Additional fallback reasons omitted.");
+                report.AppendLine("Experimental strict HAnim/skin binding; animated bounds and ANM are not decoded.");
+            }
+            else if (skin) report.AppendLine("Skin data detected but NOT applied; enable Experimental Skinning to try validated binding.");
+            else report.AppendLine("Static native geometry.");
             if (unresolved.Count > 0)
                 report.AppendLine("Unresolved or ambiguous texture names: " + string.Join(", ", unresolved.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Take(40)));
         }
@@ -290,7 +324,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             else ctx.SetMainObject(manifest);
             if (imported) Debug.Log("[RW FPK] Imported sub-assets in " + ctx.assetPath + ": " +
                 SumAssetCount(stage, typeof(Mesh)) + " meshes, " + SumAssetCount(stage, typeof(Material)) + " materials, " +
-                SumAssetCount(stage, typeof(Texture2D)) + " textures.");
+                SumAssetCount(stage, typeof(Texture2D)) + " textures. Skinned atomics: " + stage.SkinnedAtomics +
+                "; skin fallbacks: " + stage.SkinFallbacks + ".");
         }
     }
 }
