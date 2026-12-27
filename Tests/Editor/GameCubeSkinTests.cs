@@ -27,23 +27,30 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         // Independent synthetic two-bone strip/list with a UV seam at source position zero.
         // No source-game geometry, texture or animation is included.
-        internal static byte[] MakeModel(bool rigid=false,bool badBind=false,bool badWeight=false,bool clumpSpace=false)
+        internal static byte[] MakeModel(bool rigid=false,bool badBind=false,bool badWeight=false,bool clumpSpace=false,
+            bool compact=false,bool prefix=false,bool shortWrapper=false,bool truncate=false)
         {
             var display=new byte[32];
             byte[] commands={0x90,0,6,0,0,1,1,2,2,0,3,2,2,1,1};
             commands.CopyTo(display,0);
+            uint positionCount=prefix?4u:3u;
             byte[] header=Cat(new byte[8],BE(2),BE(32),new byte[]{9,12,2,0},
-                BE(68),new byte[]{13,8,2,0},BE(0,32));
-            byte[] gx=Cat(display,BF(0,0,0,1,0,0,0,1,0),BF(0,0,1,0,0,1,0.5f,0.5f));
+                BE(32+12*positionCount),new byte[]{13,8,2,0},BE(0,32));
+            byte[] positions=prefix?BF(0,0,0,1,0,0,0,1,0,2,2,2):BF(0,0,0,1,0,0,0,1,0);
+            byte[] gx=Cat(display,positions,BF(0,0,1,0,0,1,0.5f,0.5f));
             byte[] skinBody=rigid?Cat(new byte[]{2,1,1,0,1},Inv(0),Inv(badBind?-3:-1)):
                 Cat(new byte[]{2,2,2,0,0,1},new byte[]{0,1,1,0,0,1},
                     new byte[]{(byte)(badWeight?80:128),0,128,0,64,64},Inv(0),Inv(badBind?-3:-1));
+            if(compact) skinBody=Cat(new byte[]{2,2,1,0,0,1},new byte[]{0,1,(byte)(badWeight?99:0)},Inv(0),Inv(-1));
+            if(truncate) Array.Resize(ref skinBody,skinBody.Length-5);
+            byte[] wrappedSkin=shortWrapper?Cat(LE(1,(uint)(skinBody.Length+4-8),Stamp),LE(6),skinBody):
+                Chunk(1,LE(6),skinBody);
             var material=Chunk(7,Chunk(1,LE(0,0xffffffff,0,0)),Chunk(3));
-            var geometry=Chunk(0xf,Chunk(1,LE(0x01000000,2,3,1)),
+            var geometry=Chunk(0xf,Chunk(1,LE(0x01000000,2,positionCount,1)),
                 Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
                 Chunk(3,Chunk(0x50e,LE(0,1,6,6,0)),
                     Chunk(0x510,Chunk(1,LE(6,(uint)header.Length,(uint)gx.Length),header,gx)),
-                    Chunk(0x116,Chunk(1,LE(6),skinBody))));
+                    Chunk(0x116,wrappedSkin)));
             // HAnim records deliberately out of node-index order.
             return Chunk(0x10,Chunk(1,LE(1,0,0)),
                 Chunk(0x0e,Chunk(1,LE(2),Frame(0,-1),Frame(1,0)),
@@ -94,6 +101,54 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             StringAssert.Contains("weight sum",g.SkinIssue);
             Assert.AreEqual(4,g.Positions.Count);
             Assert.AreEqual(6,g.Indices[0].Count);
+        }
+
+        [Test]
+        public void CompactSingleInfluenceLayoutUsesStoredIndices()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(compact:true),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            Assert.AreEqual("one-influence index-only rigid",g.Skin.Layout);
+            Assert.IsTrue(g.Skin.AlternativeLayout);
+            var expanded=GameCubeSkinDecoder.ExpandWeights(g.Skin,g.SourcePositionIndices);
+            CollectionAssert.AreEqual(new[]{0,1,0,0},expanded.Select(x=>x.boneIndex0).ToArray());
+            Assert.IsTrue(expanded.All(x=>x.weight0==1f));
+        }
+
+        [Test]
+        public void ExplicitPrefixOnlyDecodesWeightsForPresentPositions()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(prefix:true),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            Assert.AreEqual("explicit referenced-prefix arrays",g.Skin.Layout);
+            Assert.IsTrue(g.Skin.AlternativeLayout);
+            Assert.AreEqual(4,g.Skin.DeclaredPositionCount);
+            Assert.AreEqual(3,g.Skin.SourceWeights.Length);
+            Assert.AreEqual(4,GameCubeSkinDecoder.ExpandWeights(g.Skin,g.SourcePositionIndices).Length);
+        }
+
+        [Test]
+        public void ShortStructCanUseExactOuterPluginExtent()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(shortWrapper:true),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            StringAssert.Contains("outer plugin extent",g.Skin.Layout);
+            Assert.IsTrue(g.Skin.AlternativeLayout);
+            Assert.AreEqual(3,g.Skin.SourceWeights.Length);
+        }
+
+        [Test]
+        public void TruncatedOrInvalidCompactSkinStaysStaticWithByteBudget()
+        {
+            foreach(var input in new[]{MakeModel(truncate:true),MakeModel(compact:true,badWeight:true)})
+            {
+                var g=GameCubeMeshDecoder.Decode(input,true).Geometries.Single();
+                Assert.IsTrue(g.HasSkin);
+                Assert.IsNull(g.Skin);
+                StringAssert.Contains("innerBytes=",g.SkinIssue);
+                StringAssert.Contains("standardBytes=",g.SkinIssue);
+                StringAssert.Contains("highestReferencedPosition=2",g.SkinIssue);
+            }
         }
 
         [TestCase(false,false)]

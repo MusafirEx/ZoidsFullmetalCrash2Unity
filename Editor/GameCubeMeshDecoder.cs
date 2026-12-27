@@ -279,7 +279,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 {
                     if(skins.Count!=1) throw new InvalidDataException("Multiple Skin plugins on one geometry.");
                     if(ambiguousSkinIndices) throw new InvalidDataException("GX source position indices are ambiguous for skin weights.");
-                    decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices);
+                    decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,decoded.SourcePositionIndices);
                 }
                 catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
             }

@@ -13,7 +13,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
     public enum FpkImportMode { ManifestOnly, SelectedEntries, AllSupportedEntries }
 
     // The source archive is never rewritten. Import artifacts live in Unity's Library cache.
-    [ScriptedImporter(2, "fpk")]
+    [ScriptedImporter(3, "fpk")]
     public sealed class FpkAssetImporter : ScriptedImporter
     {
         public FpkImportMode mode = FpkImportMode.ManifestOnly;
@@ -68,7 +68,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public readonly List<KeyValuePair<string, Object>> Objects = new List<KeyValuePair<string, Object>>();
             readonly HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
             public GameObject Root;
-            public int SkinnedAtomics, SkinFallbacks;
+            public int SkinnedAtomics, SkinFallbacks, AlternativeSkins;
+            public readonly List<string> SkinDiagnostics = new List<string>();
 
             public void Add(string id, Object obj)
             {
@@ -149,8 +150,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             long pixels = 0, vertices = 0, skinWork = 0;
             int materialSlotCount = 0, hierarchyObjects = 0;
             bool skin = false;
-            var skinNotes = new List<string>();
+            var skinNotes = stage.SkinDiagnostics;
             var successNotes = new List<string>();
+            var alternativeNotes = new List<string>();
             var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (int entry in txd)
             {
@@ -246,7 +248,13 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             obj, mats[atomic.Geometry], mirrorX, out reason))
                         {
                             stage.SkinnedAtomics++;
-                            if(successNotes.Count<20)
+                            if(g.Skin!=null && g.Skin.AlternativeLayout)
+                            {
+                                stage.AlternativeSkins++;
+                                if(alternativeNotes.Count<40)
+                                    alternativeNotes.Add("DFF "+entry+", atomic "+i+": "+reason);
+                            }
+                            else if(successNotes.Count<20)
                                 successNotes.Add("DFF "+entry+", atomic "+i+": "+reason);
                             continue;
                         }
@@ -269,7 +277,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             {
                 report.Append("Skinned atomics: ").Append(stage.SkinnedAtomics)
                     .Append(" | Skin fallbacks to static: ").AppendLine(stage.SkinFallbacks.ToString());
+                report.Append("Alternative skin layouts bound: ").AppendLine(stage.AlternativeSkins.ToString());
                 foreach (var note in successNotes) report.AppendLine(note);
+                foreach (var note in alternativeNotes) report.AppendLine(note);
+                if(stage.AlternativeSkins>alternativeNotes.Count) report.AppendLine("Additional alternative layout results omitted.");
                 foreach (var note in skinNotes) report.AppendLine(note);
                 if (stage.SkinFallbacks > skinNotes.Count) report.AppendLine("Additional fallback reasons omitted.");
                 report.AppendLine("Experimental strict HAnim/skin binding; animated bounds and ANM are not decoded.");
@@ -325,7 +336,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             if (imported) Debug.Log("[RW FPK] Imported sub-assets in " + ctx.assetPath + ": " +
                 SumAssetCount(stage, typeof(Mesh)) + " meshes, " + SumAssetCount(stage, typeof(Material)) + " materials, " +
                 SumAssetCount(stage, typeof(Texture2D)) + " textures. Skinned atomics: " + stage.SkinnedAtomics +
-                "; skin fallbacks: " + stage.SkinFallbacks + ".");
+                "; skin fallbacks: " + stage.SkinFallbacks + "; alternative layouts bound: " + stage.AlternativeSkins + ".");
+            if(imported && experimentalSkinning && stage.SkinFallbacks>0)
+                ctx.LogImportWarning("[RW FPK Skin] "+ctx.assetPath+" — "+stage.SkinFallbacks+
+                    " static fallbacks.\n"+string.Join("\n",stage.SkinDiagnostics)+
+                    (stage.SkinFallbacks>stage.SkinDiagnostics.Count?"\nAdditional reasons omitted.":""));
         }
     }
 }

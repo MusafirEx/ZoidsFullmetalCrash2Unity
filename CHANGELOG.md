@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.8
+
+- An uploaded import report confirmed the prior skin failures were bounded reads of shorter native Skin payloads, before HAnim inverse-bind validation.
+- Preserve the standard skin decoder first. For genuinely short payloads, test only complete outer plugin bounds, a referenced explicit prefix, or index-only rigid data when the header declares one influence. Reject invalid, missing or ambiguous data; retain strict bind validation.
+- Report actual/expected byte budgets and alternative-layout success counts. Emit bounded per-atomic fallback reasons to Unity Console so the ImportReport need not be manually copied. FPK remains the source container and defaults remain unchanged.
+- Original synthetic fixtures added for each alternate layout and invalid/truncated payload fallback. Independent byte arithmetic checks passed; preview.8 compilation and actual Unity import remain unverified.
+
 ## 0.1.0-preview.7
 
 - Preview.6 verified in the connected Unity project: FPK imported as a GameObject and generated shared material, mesh and texture sub-assets without reported Console errors.

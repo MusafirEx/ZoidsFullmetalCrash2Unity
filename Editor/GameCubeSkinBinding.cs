@@ -178,7 +178,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 // Experimental rig: prefer correct visibility while animation/bounds are not decoded.
                 renderer.updateWhenOffscreen = true;
                 renderer.localBounds = mesh.bounds;
-                reason = "Bound " + skin.BoneCount + " bones in " + c.SpaceName + " space.";
+                reason = "Bound " + skin.BoneCount + " bones in " + c.SpaceName + " space; " +
+                    (skin.Layout ?? "standard") + ", position weights " + skin.SourceWeights.Length + "/" +
+                    skin.DeclaredPositionCount + ".";
                 return true;
             }
             catch (Exception ex)

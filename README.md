@@ -2,11 +2,11 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.7 — FPK source container plus optional experimental native GameCube Skin/HAnim binding.**
+**Version 0.1.0-preview.8 — bounded alternative native Skin layout validation and detailed byte-budget diagnostics.**
 
 ## Install
 
-Unity 2022.3 LTS or later (target; preview.6 import and material sharing were observed in Unity, preview.7 compilation and Edit Mode tests still need verification).
+Unity 2022.3 LTS or later (target; preview.7 compilation and partial skin binding were observed in Unity, preview.8 compilation and Edit Mode tests still need verification).
 
 Window → Package Manager → + → Add package from git URL:
 
@@ -61,6 +61,10 @@ For original or otherwise authorized local assets. The same decoder is used by b
 - Texture support: GameCube C4/C8 with RGB565 or RGB5A3 palettes, tiled edge cropping, base mip decoded to RGBA32. Material texture names match case-insensitively. Alpha is preserved in texture pixels, but materials use opaque Lit shading; original blending, filtering, mipmaps and material effects are not reproduced.
 - **Experimental Skinning (optional):** decodes the bounded GameCube native Skin layout with one rigid influence or up to four 1/128-quantized influences, inverse bind matrices and HAnim frame ID-to-node-index mapping. Source-position indices are retained across UV/normal seams so split Unity vertices inherit the same original weight. A skinned renderer is created only if a unique complete HAnim hierarchy and used inverse-bind matrices agree with the imported atomic, model-root or HAnim-root rest coordinate space (including optional X reflection). Unsupported or ambiguous Skin/HAnim layouts remain static, with a reason in the report. No missing bindposes or weights are invented. The experimental renderer uses four-bone quality and Update When Offscreen to avoid relying on unverified animation bounds. ANM playback, animation curves, original material effects and animated bounds are not implemented. Only synthetic inputs were created for this release; no proprietary assets are supplied.
 - Synthetic unit triangle and colored swatch tests cover corner index widths, optional selectors, handedness, texture palette alpha, C4 edge cropping and invalid chunk rejection. Preview.6 adds synthetic FPK importer integration tests for actual same-path sub-assets, optional material deduplication, unchanged archive bytes, stable local identifiers on reimport and no output folder. Preview.7 additionally adds original synthetic two-bone fixtures for rigid and blended weights, HAnim index ordering, UV seams, invalid weight fallback, mirrored/clump-relative bindposes, baked vertex displacement, and FPK sub-asset rig integration. These Unity integration tests and compilation remain pending.
+
+## Short native Skin payloads (preview.8)
+
+If the standard native skin payload is too short, the importer tests narrowly constrained experimental alternatives: a complete standard payload bounded by the outer Skin plugin rather than a short inner Struct; explicit influence arrays covering a referenced position prefix with no missing rendered vertices; and one-influence index-only data when maxWeights is exactly 1. The standard decoder remains the first choice. Candidate sizes, zero padding, indices, quantized weights, matrix bounds and used inverse binds must be valid. Ambiguous candidates, missing weights for referenced positions and mismatched bind transforms remain static. These alternatives are structural hypotheses tested on original synthetic fixtures, not a confirmed description of every source-specific file. The ImportReport and Console now include actual inner/outer byte counts, expected standard bytes, declared/referenced position counts, bone counts, max influences and alternative-layout successes. No source assets or missing weights are reconstructed.
 
 ## Using experimental skinning
 

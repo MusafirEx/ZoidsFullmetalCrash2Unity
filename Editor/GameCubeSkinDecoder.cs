@@ -14,6 +14,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public int[] UsedBones;
             public BoneWeight[] SourceWeights;
             public Matrix4x4[] InverseBindMatrices;
+            public string Layout;
+            public int DeclaredPositionCount;
+            public bool AlternativeLayout;
         }
 
         internal static void ReadHAnim(RwImportReader r, RwImportReader.Chunk plugin, GameCubeMeshDecoder.Frame frame)
@@ -44,7 +47,27 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             frame.HAnimNodeIds = ids;
         }
 
-        internal static SkinData ReadSkin(RwImportReader r, RwImportReader.Chunk plugin, int sourceVertexCount)
+        // A layout only describes byte ranges. The actual indices, weights and matrices
+        // are still checked before a candidate is accepted.
+        sealed class Layout
+        {
+            public int Vertices, IndexBytes, WeightBytes, End;
+            public string Name;
+            public bool Alternative;
+        }
+
+        static bool ZeroTail(RwImportReader r, int start, int end)
+        {
+            if (start < 0 || end < start || end > r.Data.Length) return false;
+            for (int i = start; i < end; i++) if (r.Data[i] != 0) return false;
+            return true;
+        }
+
+        static int Expected(int bones, int used, Layout layout) =>
+            checked(4 + used + layout.IndexBytes + layout.WeightBytes + bones * 64);
+
+        internal static SkinData ReadSkin(RwImportReader r, RwImportReader.Chunk plugin,
+            int sourceVertexCount, IList<int> sourceIndices)
         {
             var inner = r.At(plugin.Start, plugin.End);
             if (inner.Type != 1 || r.U32(inner.Start, true, inner.End) != 6)
@@ -52,24 +75,131 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             int p = inner.Start + 4;
             r.Need(p, 4, inner.End);
             int bones = r.Data[p], used = r.Data[p + 1], weights = r.Data[p + 2];
-            if (bones < 1 || used < 1 || used > bones || weights < 1 || weights > 4 ||
-                sourceVertexCount < 1 || sourceVertexCount > 1000000)
-                throw new InvalidDataException("Unsupported native Skin counts.");
-            int indexBytes = used > 1 ? checked(sourceVertexCount * weights) : 0;
-            int expected = checked(4 + used + indexBytes * 2 + bones * 64);
-            r.Need(p, expected, inner.End);
-            // Permit a short zero-filled alignment tail; reject any unknown nonzero trailing layout.
-            if (inner.End - p - expected > 31 || plugin.End - inner.End > 31)
-                throw new InvalidDataException("Unrecognized trailing native Skin data.");
-            for (int i = p + expected; i < plugin.End; i++)
-                if (r.Data[i] != 0) throw new InvalidDataException("Unsupported native Skin trailing data.");
+            int highest = -1;
+            if (sourceIndices == null) throw new InvalidDataException("No source position indices for Skin.");
+            foreach (int original in sourceIndices)
+            {
+                if (original < 0 || original >= sourceVertexCount)
+                    throw new InvalidDataException("Source position index is outside declared geometry count.");
+                if (original > highest) highest = original;
+            }
 
+            int innerBytes = inner.End - p, outerBytes = plugin.End - p;
+            string header = "Skin @0x" + p.ToString("X") + ": bones=" + bones + ", used=" + used +
+                ", maxWeights=" + weights + ", positions=" + sourceVertexCount +
+                ", highestReferencedPosition=" + highest + ", innerBytes=" + innerBytes +
+                ", outerBytes=" + outerBytes + ", headerByte3=0x" + r.Data[p + 3].ToString("X2");
+            if (bones < 1 || used < 1 || used > bones || weights < 1 || weights > 4 ||
+                sourceVertexCount < 1 || sourceVertexCount > 1000000 || highest < 0)
+                throw new InvalidDataException("Unsupported native Skin counts. " + header);
+
+            int indexBytes = used > 1 ? checked(sourceVertexCount * weights) : 0;
+            var standard = new Layout {
+                Vertices = sourceVertexCount, IndexBytes = indexBytes, WeightBytes = indexBytes, End = inner.End,
+                Name = used == 1 ? "single-bone rigid" : "explicit indices + weights"
+            };
+            int required = Expected(bones, used, standard);
+            string diagnostic = header + ", standardBytes=" + required +
+                ", innerDeficit=" + (required - innerBytes) + ", outerDeficit=" + (required - outerBytes);
+
+            // Preserve the proven primary path, including its existing short zero padding rules.
+            if (innerBytes >= required)
+            {
+                try
+                {
+                    if (innerBytes - required > 31 || plugin.End - inner.End > 31 ||
+                        !ZeroTail(r,p + required,plugin.End))
+                        throw new InvalidDataException("Unsupported native Skin trailing data.");
+                    return Decode(r,p,bones,used,weights,sourceVertexCount,standard);
+                }
+                catch (InvalidDataException ex) { throw new InvalidDataException(ex.Message + " | " + diagnostic); }
+            }
+
+            // The native payload is bounded by the outer Skin plugin. Some wrappers may
+            // declare a shorter Struct. Never read beyond the outer plugin; only accept a
+            // complete payload with a short, verified zero-filled tail.
+            if (outerBytes >= required)
+            {
+                if (outerBytes - required > 31 || !ZeroTail(r,p + required,plugin.End))
+                    throw new InvalidDataException("Skin Struct is short and outer payload is not an exact supported layout. " + diagnostic);
+                standard.End = plugin.End;
+                standard.Name += " (outer plugin extent)";
+                standard.Alternative = true;
+                try { return Decode(r,p,bones,used,weights,sourceVertexCount,standard); }
+                catch (InvalidDataException ex) { throw new InvalidDataException(ex.Message + " | " + diagnostic); }
+            }
+
+            // A smaller payload must justify its exact vertex-array byte budget. Do not
+            // synthesize influences for any rendered position. Only test two constrained
+            // alternatives: explicit arrays for a referenced prefix, or index-only
+            // rigid arrays when maxWeights is exactly one.
+            if (used <= 1)
+                throw new InvalidDataException("Skin payload is shorter than the required rigid matrix table. " + diagnostic);
+
+            int fixedBytes = checked(4 + used + bones * 64);
+            var candidates = new List<Layout>();
+            for (int padding = 0; padding <= 31; padding++)
+            {
+                int end = plugin.End - padding;
+                if (end < p + fixedBytes || !ZeroTail(r,end,plugin.End)) continue;
+                int variableBytes = end - p - fixedBytes;
+                int explicitStride = 2 * weights;
+                if (variableBytes % explicitStride == 0)
+                {
+                    int count = variableBytes / explicitStride;
+                    if (count > highest && count < sourceVertexCount)
+                        candidates.Add(new Layout { Vertices=count,IndexBytes=count*weights,WeightBytes=count*weights,
+                            End=end,Name="explicit referenced-prefix arrays",Alternative=true });
+                }
+                if (weights == 1)
+                {
+                    int count = variableBytes;
+                    if (count > highest && count <= sourceVertexCount)
+                        candidates.Add(new Layout { Vertices=count,IndexBytes=count,WeightBytes=0,
+                            End=end,Name="one-influence index-only rigid",Alternative=true });
+                }
+            }
+            if (candidates.Count == 0)
+                throw new InvalidDataException("No supported short Skin layout covers every referenced source position. " + diagnostic);
+
+            // Bound total speculative work. Matrix and index checks precede weight allocation.
+            if (candidates.Count > 32 || (long)candidates.Count * sourceVertexCount > 8000000)
+                throw new InvalidDataException("Short Skin layout candidate budget exceeded. " + diagnostic);
+
+            SkinData accepted = null;
+            string rejection = "";
+            foreach (var candidate in candidates)
+            {
+                SkinData decoded;
+                try
+                {
+                    decoded = Decode(r,p,bones,used,weights,sourceVertexCount,candidate);
+                }
+                catch (InvalidDataException ex)
+                {
+                    rejection = candidate.Name + ": " + ex.Message;
+                    continue;
+                }
+                if (accepted != null)
+                    throw new InvalidDataException("Ambiguous short Skin layouts; static fallback retained. " + diagnostic);
+                accepted = decoded;
+            }
+            if (accepted == null)
+                throw new InvalidDataException("No short Skin layout validated (" + rejection + "). " + diagnostic);
+            return accepted;
+        }
+
+        static SkinData Decode(RwImportReader r,int p,int bones,int used,int weights,int declared,Layout layout)
+        {
+            r.Need(p,Expected(bones,used,layout),layout.End);
             var result = new SkinData
             {
                 BoneCount = bones,
                 UsedBones = new int[used],
-                SourceWeights = new BoneWeight[sourceVertexCount],
-                InverseBindMatrices = new Matrix4x4[bones]
+                InverseBindMatrices = new Matrix4x4[bones],
+                Layout = layout.Name,
+                DeclaredPositionCount = declared,
+                AlternativeLayout = layout.Alternative
             };
             var usedMap = new bool[bones];
             for (int i = 0; i < used; i++)
@@ -82,19 +212,48 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
 
             int indices = p + 4 + used;
-            int weightStart = indices + indexBytes;
+            int weightStart = indices + layout.IndexBytes;
+            int matrices = weightStart + layout.WeightBytes;
+            // Check the matrix region before allocating or expanding vertex arrays.
+            for (int i = 0; i < bones; i++)
+            {
+                var matrix = Matrix4x4.identity;
+                for (int col = 0; col < 4; col++)
+                {
+                    Vector3 v = r.Vec3(matrices + i * 64 + col * 16, false, layout.End);
+                    matrix.SetColumn(col, new Vector4(v.x, v.y, v.z, col == 3 ? 1f : 0f));
+                }
+                float det = matrix.determinant;
+                if (usedMap[i] && (float.IsNaN(det) || float.IsInfinity(det) || Mathf.Abs(det) < 1e-8f))
+                    throw new InvalidDataException("Used bone has a singular inverse bind matrix.");
+                result.InverseBindMatrices[i] = matrix;
+            }
+
+            result.SourceWeights = new BoneWeight[layout.Vertices];
             if (used == 1)
             {
                 var rigid = new BoneWeight { boneIndex0 = result.UsedBones[0], weight0 = 1f };
-                for (int i = 0; i < sourceVertexCount; i++) result.SourceWeights[i] = rigid;
+                for (int i = 0; i < layout.Vertices; i++) result.SourceWeights[i] = rigid;
+            }
+            else if (layout.WeightBytes == 0)
+            {
+                // A single stored bone index is sufficient only if the header explicitly
+                // declares one influence. No weights are manufactured for multi-influence data.
+                if (weights != 1 || layout.IndexBytes != layout.Vertices)
+                    throw new InvalidDataException("Index-only Skin requires exactly one influence per position.");
+                for (int i = 0; i < layout.Vertices; i++)
+                {
+                    int bone = r.Data[indices + i];
+                    if (bone >= bones || !usedMap[bone])
+                        throw new InvalidDataException("Index-only native Skin contains an invalid bone index.");
+                    result.SourceWeights[i] = new BoneWeight { boneIndex0=bone,weight0=1f };
+                }
             }
             else
             {
-                // This native layout encodes source-position influences as byte indices and
-                // fixed-point weights with 128 representing 1.0. Validate quantization and normalize.
                 var ids = new int[4];
                 var values = new int[4];
-                for (int vertex = 0; vertex < sourceVertexCount; vertex++)
+                for (int vertex = 0; vertex < layout.Vertices; vertex++)
                 {
                     Array.Clear(ids, 0, ids.Length);
                     Array.Clear(values, 0, values.Length);
@@ -128,23 +287,6 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         weight2 = values[2] / (float)sum, weight3 = values[3] / (float)sum
                     };
                 }
-            }
-
-            int matrices = weightStart + indexBytes;
-            for (int i = 0; i < bones; i++)
-            {
-                // RenderWare RwMatrix stores four vectors in sequence, with fourth words
-                // reserved for flags/padding. Unity takes basis vectors as matrix columns.
-                var matrix = Matrix4x4.identity;
-                for (int col = 0; col < 4; col++)
-                {
-                    Vector3 v = r.Vec3(matrices + i * 64 + col * 16, false, inner.End);
-                    matrix.SetColumn(col, new Vector4(v.x, v.y, v.z, col == 3 ? 1f : 0f));
-                }
-                float det = matrix.determinant;
-                if (usedMap[i] && (float.IsNaN(det) || float.IsInfinity(det) || Mathf.Abs(det) < 1e-8f))
-                    throw new InvalidDataException("Used bone has a singular inverse bind matrix.");
-                result.InverseBindMatrices[i] = matrix;
             }
             return result;
         }
