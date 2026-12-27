@@ -21,6 +21,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public string SkinIssue;
             // A corner can be split at a UV/normal seam; weights must follow the original position index.
             public readonly List<int> SourcePositionIndices=new List<int>();
+            // Native rigid geometry may store a matrix row selector before each GX corner.
+            // Track every occurrence, including repeated positions across UV/normal seams.
+            internal Dictionary<int,int> MatrixSelectors;
+            internal bool ConflictingMatrixSelectors;
             public Mesh CreateMesh(bool mirrorX)
             {
                 var mesh=new Mesh { indexFormat=IndexFormat.UInt32 };
@@ -257,18 +261,23 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
                 if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
             }
-            Geometry decoded=null; string last=""; bool ambiguousSkinIndices=false;
+            Geometry decoded=null; string last=""; bool ambiguousSkinIndices=false, ambiguousSelectors=false;
             // GX lists may carry an extra matrix selector per corner. Try both
             // layouts against declared triangle count, reject conflicting parses.
             for(int extra=0;extra<=1;extra++)
             {
                 Geometry candidate;
-                try { candidate=ReadLists(r,body,sections,splits,mat,posIndex,triangles,extra,skin); }
+                try { candidate=ReadLists(r,body,sections,splits,mat,posIndex,triangles,extra,skin,decodeSkin); }
                 catch(InvalidDataException e) { last=e.Message; continue; }
                 if(decoded!=null)
                 {
                     if(!EqualGeometry(decoded,candidate,false)) throw new InvalidDataException("Ambiguous GX corner layout.");
-                    if(decodeSkin&&skin&&!EqualGeometry(decoded,candidate,true)) ambiguousSkinIndices=true;
+                    if(decodeSkin&&skin)
+                    {
+                        if(!EqualGeometry(decoded,candidate,true)) ambiguousSkinIndices=true;
+                        // If both corner layouts parse, the extra byte is not established.
+                        ambiguousSelectors=true;
+                    }
                 }
                 else decoded=candidate;
             }
@@ -279,7 +288,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 {
                     if(skins.Count!=1) throw new InvalidDataException("Multiple Skin plugins on one geometry.");
                     if(ambiguousSkinIndices) throw new InvalidDataException("GX source position indices are ambiguous for skin weights.");
-                    decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,decoded.SourcePositionIndices);
+                    decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,decoded.SourcePositionIndices,
+                        ambiguousSelectors||decoded.ConflictingMatrixSelectors?null:decoded.MatrixSelectors);
                 }
                 catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
             }
@@ -305,10 +315,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         static Geometry ReadLists(RwImportReader r,int body,List<Section> sections,List<Split> splits,
-            MaterialInfo[] materials,int position,int expected,int extra,bool skin)
+            MaterialInfo[] materials,int position,int expected,int extra,bool skin,bool decodeSkin)
         {
             var g=new Geometry { Materials=materials,Indices=new List<int>[materials.Length],HasSkin=skin };
             for(int i=0;i<g.Indices.Length;i++) g.Indices[i]=new List<int>();
+            if(extra==1&&skin&&decodeSkin) g.MatrixSelectors=new Dictionary<int,int>();
             var lookup=new Dictionary<string,int>();
             int triangleCount=0, cornerBudget=0;
             foreach(var split in splits)
@@ -325,7 +336,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     var ids=new int[count]; var positions=new int[count];
                     for(int i=0;i<count;i++)
                     {
-                        r.Need(p,extra,end); p+=extra;
+                        r.Need(p,extra,end);
+                        int selector=extra==1?r.Data[p]:-1;
+                        p+=extra;
                         var values=new int[sections.Count];
                         for(int j=0;j<sections.Count;j++)
                         {
@@ -335,6 +348,14 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             values[j]=v;
                         }
                         positions[i]=values[position];
+                        if(g.MatrixSelectors!=null)
+                        {
+                            if(g.MatrixSelectors.TryGetValue(positions[i],out int prior))
+                            {
+                                if(prior!=selector) g.ConflictingMatrixSelectors=true;
+                            }
+                            else g.MatrixSelectors.Add(positions[i],selector);
+                        }
                         string key=string.Join(",",values);
                         if(!lookup.TryGetValue(key,out int id))
                         {

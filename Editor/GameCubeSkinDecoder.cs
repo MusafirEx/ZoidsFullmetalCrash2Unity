@@ -53,7 +53,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         {
             public int Vertices, IndexBytes, WeightBytes, End;
             public string Name;
-            public bool Alternative;
+            public bool Alternative, MatrixSelectors;
         }
 
         static bool ZeroTail(RwImportReader r, int start, int end)
@@ -67,6 +67,54 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             checked(4 + used + layout.IndexBytes + layout.WeightBytes + bones * 64);
 
         internal static SkinData ReadSkin(RwImportReader r, RwImportReader.Chunk plugin,
+            int sourceVertexCount, IList<int> sourceIndices, IDictionary<int,int> matrixSelectors=null)
+        {
+            // Prefer an already validated explicit/prefix/index-only representation.
+            // Only attempt the matrix-table-only form when stored arrays cannot be read.
+            try { return ReadStoredSkin(r,plugin,sourceVertexCount,sourceIndices); }
+            catch (InvalidDataException storedError)
+            {
+                var inner=r.At(plugin.Start,plugin.End);
+                if(inner.Type!=1 || r.U32(inner.Start,true,inner.End)!=6) throw;
+                int p=inner.Start+4;
+                r.Need(p,4,inner.End);
+                int bones=r.Data[p],used=r.Data[p+1],weights=r.Data[p+2];
+                if(bones<1||used<2||used>bones||weights!=1||r.Data[p+3]!=0||
+                   sourceVertexCount<1||sourceVertexCount>1000000) throw;
+                int fixedBytes=checked(4+used+bones*64);
+                // This layout is a matrix table with a 12-byte zero trailer, not
+                // an incomplete per-position weight array. Restrict to exact bounds.
+                if(inner.End!=plugin.End||inner.End-p!=fixedBytes+12||
+                   !ZeroTail(r,p+fixedBytes,inner.End)) throw;
+                try
+                {
+                    if(matrixSelectors==null||matrixSelectors.Count!=sourceVertexCount||sourceIndices==null||sourceIndices.Count==0)
+                        throw new InvalidDataException("GX matrix selectors are absent, ambiguous, conflicting or incomplete.");
+                    foreach(int source in sourceIndices)
+                        if(source<0||source>=sourceVertexCount)
+                            throw new InvalidDataException("Source position index is outside declared geometry count.");
+                    var covered=new bool[used];
+                    for(int i=0;i<sourceVertexCount;i++)
+                    {
+                        if(!matrixSelectors.TryGetValue(i,out int selector)||selector<0||
+                           selector%3!=0||selector/3>=used)
+                            throw new InvalidDataException("GX matrix selector is outside the used-bone palette.");
+                        covered[selector/3]=true;
+                    }
+                    foreach(bool present in covered)
+                        if(!present) throw new InvalidDataException("GX matrix selectors do not cover the used-bone palette.");
+                    return Decode(r,p,bones,used,weights,sourceVertexCount,
+                        new Layout { Vertices=sourceVertexCount,End=inner.End,Name="GX matrix-selector rigid palette",
+                            Alternative=true,MatrixSelectors=true },matrixSelectors);
+                }
+                catch(InvalidDataException ex)
+                {
+                    throw new InvalidDataException(ex.Message+" | "+storedError.Message);
+                }
+            }
+        }
+
+        static SkinData ReadStoredSkin(RwImportReader r, RwImportReader.Chunk plugin,
             int sourceVertexCount, IList<int> sourceIndices)
         {
             var inner = r.At(plugin.Start, plugin.End);
@@ -189,7 +237,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return accepted;
         }
 
-        static SkinData Decode(RwImportReader r,int p,int bones,int used,int weights,int declared,Layout layout)
+        static SkinData Decode(RwImportReader r,int p,int bones,int used,int weights,int declared,Layout layout,IDictionary<int,int> matrixSelectors=null)
         {
             r.Need(p,Expected(bones,used,layout),layout.End);
             var result = new SkinData
@@ -230,7 +278,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
 
             result.SourceWeights = new BoneWeight[layout.Vertices];
-            if (used == 1)
+            if (layout.MatrixSelectors)
+            {
+                // GX position matrices use three rows per palette entry. The palette
+                // contains skeleton indices, not HAnim frame IDs or bone array offsets.
+                for(int i=0;i<layout.Vertices;i++)
+                    result.SourceWeights[i]=new BoneWeight {
+                        boneIndex0=result.UsedBones[matrixSelectors[i]/3],weight0=1f };
+            }
+            else if (used == 1)
             {
                 var rigid = new BoneWeight { boneIndex0 = result.UsedBones[0], weight0 = 1f };
                 for (int i = 0; i < layout.Vertices; i++) result.SourceWeights[i] = rigid;

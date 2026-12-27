@@ -2,11 +2,11 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.8 — bounded alternative native Skin layout validation and detailed byte-budget diagnostics.**
+**Version 0.1.0-preview.9 — experimental GX matrix-selector rigid palette validation.**
 
 ## Install
 
-Unity 2022.3 LTS or later (target; preview.7 compilation and partial skin binding were observed in Unity, preview.8 compilation and Edit Mode tests still need verification).
+Unity 2022.3 LTS or later (target; preview.8 partial skin binding was reported in Unity; preview.9 compilation and Edit Mode tests still need verification).
 
 Window → Package Manager → + → Add package from git URL:
 
@@ -66,6 +66,10 @@ For original or otherwise authorized local assets. The same decoder is used by b
 
 If the standard native skin payload is too short, the importer tests narrowly constrained experimental alternatives: a complete standard payload bounded by the outer Skin plugin rather than a short inner Struct; explicit influence arrays covering a referenced position prefix with no missing rendered vertices; and one-influence index-only data when maxWeights is exactly 1. The standard decoder remains the first choice. Candidate sizes, zero padding, indices, quantized weights, matrix bounds and used inverse binds must be valid. Ambiguous candidates, missing weights for referenced positions and mismatched bind transforms remain static. These alternatives are structural hypotheses tested on original synthetic fixtures, not a confirmed description of every source-specific file. The ImportReport and Console now include actual inner/outer byte counts, expected standard bytes, declared/referenced position counts, bone counts, max influences and alternative-layout successes. No source assets or missing weights are reconstructed.
 
+## Matrix-table-only rigid palettes (preview.9)
+
+Some native GameCube geometries declare several used bones but only one influence per position. Their Skin payload may contain only the used-bone palette, inverse bind matrices and a 12-byte zero trailer. A unique GX corner layout can carry an extra position-matrix row selector; the decoder checks that every source position consistently uses a selector divisible by three and that every used-bone palette slot is covered. The slot refers to the stored used-bone table, not a global bone index. Only a complete validated mapping can produce a rigid weight of 1.0 per position. Shared source positions at UV and normal seams retain their existing weights. The explicit stored-array decoder remains first; ambiguous, conflicting, missing or out-of-range selectors retain the static fallback. The same strict HAnim and rest-space inverse-bind checks still apply. This experimental interpretation is supported by aggregate metadata observations in a local sample, not yet verified by Unity rendering. Synthetic tests include reversed palette order, seam conflicts, invalid selectors, missing selectors, incomplete palette coverage, mirrored rest transforms and baked vertex displacement. No sample asset data is included.
+
 ## Using experimental skinning
 
 Select an authorized FPK already configured for DFF import, enable **Experimental Skinning**, then Apply. Expand the FPK and inspect the main imported GameObject and ImportReport. A validated atomic uses a SkinnedMeshRenderer; unsupported or mismatched atomics retain a MeshFilter/MeshRenderer. The console reports the counts. Existing FPK settings and original archive bytes remain unchanged by the package update; the importer version is bumped to rebuild artifacts. Before enabling skinning, be aware that changing renderer types or source-space placement may affect overrides on existing instances. No AnimationClip is generated.
@@ -81,7 +85,7 @@ Select an authorized FPK already configured for DFF import, enable **Experimenta
 
 - Run the manifest reader on character directories to identify the actual internal formats.
 - Validate parsers using synthetic fixtures and authorized inputs.
-- Expand the general importer after validating layout variants using synthetic or otherwise authorized files. Skeleton weights and animation remain future work.
+- Expand the general importer after validating layout variants using synthetic or otherwise authorized files. Additional native skin layouts and animation remain future work.
 - Keep importers Editor-only and do not bundle proprietary assets.
 
 ## Format references

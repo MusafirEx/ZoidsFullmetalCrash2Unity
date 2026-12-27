@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.9
+
+- Retain the extra GX matrix selector per source position when the corner format is unambiguous. Decode an exact matrix-table-only one-influence Skin payload using validated selectors and the declared used-bone palette; preserve UV/normal seams without guessing weights.
+- Require complete source-position and palette coverage, consistent selectors, valid inverse binds and the existing unique HAnim/rest-space checks. Invalid or incomplete input remains static. Explicit stored arrays remain the primary path.
+- Bump the FPK ScriptedImporter version to refresh imported artifacts without writing extracted folders.
+- Add original synthetic fixtures for palette order, valid/invalid selectors and renderer/bindpose checks. Independent synthetic selector checks and static source checks passed; Unity compilation and Edit Mode tests remain unverified.
+
 ## 0.1.0-preview.8
 
 - An uploaded import report confirmed the prior skin failures were bounded reads of shorter native Skin payloads, before HAnim inverse-bind validation.

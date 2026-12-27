@@ -28,10 +28,20 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         // Independent synthetic two-bone strip/list with a UV seam at source position zero.
         // No source-game geometry, texture or animation is included.
         internal static byte[] MakeModel(bool rigid=false,bool badBind=false,bool badWeight=false,bool clumpSpace=false,
-            bool compact=false,bool prefix=false,bool shortWrapper=false,bool truncate=false)
+            bool compact=false,bool prefix=false,bool shortWrapper=false,bool truncate=false,
+            int paletteMode=0)
         {
             var display=new byte[32];
             byte[] commands={0x90,0,6,0,0,1,1,2,2,0,3,2,2,1,1};
+            // Palette order is deliberately reversed; the raw GX selector is not a bone ID.
+            // Modes: 1=valid, 2=conflicting seam, 3=not a matrix row,
+            // 4=out-of-range slot, 5=missing selector, 6=unused palette entry.
+            if(paletteMode>0&&paletteMode!=5)
+            {
+                byte a=(byte)(paletteMode==3?4:paletteMode==4?6:paletteMode==6?0:3);
+                byte seam=(byte)(paletteMode==2?0:a);
+                commands=new byte[]{0x90,0,6,a,0,0,0,1,1,a,2,2,seam,0,3,a,2,2,0,1,1};
+            }
             commands.CopyTo(display,0);
             uint positionCount=prefix?4u:3u;
             byte[] header=Cat(new byte[8],BE(2),BE(32),new byte[]{9,12,2,0},
@@ -42,6 +52,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 Cat(new byte[]{2,2,2,0,0,1},new byte[]{0,1,1,0,0,1},
                     new byte[]{(byte)(badWeight?80:128),0,128,0,64,64},Inv(0),Inv(badBind?-3:-1));
             if(compact) skinBody=Cat(new byte[]{2,2,1,0,0,1},new byte[]{0,1,(byte)(badWeight?99:0)},Inv(0),Inv(-1));
+            if(paletteMode>0) skinBody=Cat(new byte[]{2,2,1,0,1,0},
+                Inv(0),Inv(badBind?-3:-1),new byte[12]);
             if(truncate) Array.Resize(ref skinBody,skinBody.Length-5);
             byte[] wrappedSkin=shortWrapper?Cat(LE(1,(uint)(skinBody.Length+4-8),Stamp),LE(6),skinBody):
                 Chunk(1,LE(6),skinBody);
@@ -116,6 +128,34 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         [Test]
+        public void MatrixTableOnlySkinUsesGxPaletteAndPreservesSeams()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:1),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            Assert.AreEqual("GX matrix-selector rigid palette",g.Skin.Layout);
+            Assert.IsTrue(g.Skin.AlternativeLayout);
+            CollectionAssert.AreEqual(new[]{1,0},g.Skin.UsedBones);
+            var expanded=GameCubeSkinDecoder.ExpandWeights(g.Skin,g.SourcePositionIndices);
+            CollectionAssert.AreEqual(new[]{0,1,0,0},expanded.Select(w=>w.boneIndex0));
+            Assert.IsTrue(expanded.All(w=>w.weight0==1f));
+        }
+
+        [TestCase(2)]
+        [TestCase(3)]
+        [TestCase(4)]
+        [TestCase(5)]
+        [TestCase(6)]
+        public void InvalidOrMissingMatrixSelectorsKeepStaticGeometry(int mode)
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:mode),true).Geometries.Single();
+            Assert.IsTrue(g.HasSkin);
+            Assert.IsNull(g.Skin);
+            StringAssert.Contains("GX matrix selector",g.SkinIssue);
+            Assert.AreEqual(4,g.Positions.Count);
+            Assert.AreEqual(6,g.Indices[0].Count);
+        }
+
+        [Test]
         public void ExplicitPrefixOnlyDecodesWeightsForPresentPositions()
         {
             var g=GameCubeMeshDecoder.Decode(MakeModel(prefix:true),true).Geometries.Single();
@@ -151,13 +191,17 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
         }
 
-        [TestCase(false,false)]
-        [TestCase(true,false)]
-        [TestCase(false,true)]
-        [TestCase(true,true)]
-        public void BindposeAndRendererValidation(bool mirror,bool clumpSpace)
+        [TestCase(false,false,0)]
+        [TestCase(true,false,0)]
+        [TestCase(false,true,0)]
+        [TestCase(true,true,0)]
+        [TestCase(false,false,1)]
+        [TestCase(true,false,1)]
+        [TestCase(false,true,1)]
+        [TestCase(true,true,1)]
+        public void BindposeAndRendererValidation(bool mirror,bool clumpSpace,int paletteMode)
         {
-            var model=GameCubeMeshDecoder.Decode(MakeModel(clumpSpace:clumpSpace),true);
+            var model=GameCubeMeshDecoder.Decode(MakeModel(clumpSpace:clumpSpace,paletteMode:paletteMode),true);
             var g=model.Geometries.Single();
             var root=new GameObject("Synthetic Root");
             root.transform.position=new Vector3(3,5,7);
@@ -188,16 +232,17 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     frames[1].localPosition+=Vector3.right;
                     renderer.BakeMesh(baked);
                     Assert.AreEqual(before+1f,baked.vertices[1].x,0.001f);
-                    Assert.AreEqual(mesh.vertices[2].x+0.5f,baked.vertices[2].x,0.001f);
+                    Assert.AreEqual(mesh.vertices[2].x+(paletteMode==0?0.5f:0f),baked.vertices[2].x,0.001f);
                 }
             }
             finally { Object.DestroyImmediate(root); Object.DestroyImmediate(mesh); Object.DestroyImmediate(baked); }
         }
 
-        [Test]
-        public void InconsistentBindPoseFallsBackWithoutRenderer()
+        [TestCase(0)]
+        [TestCase(1)]
+        public void InconsistentBindPoseFallsBackWithoutRenderer(int paletteMode)
         {
-            var model=GameCubeMeshDecoder.Decode(MakeModel(badBind:true),true);
+            var model=GameCubeMeshDecoder.Decode(MakeModel(badBind:true,paletteMode:paletteMode),true);
             var g=model.Geometries.Single();
             var root=new GameObject("Synthetic Root");
             var frame0=new GameObject("Synthetic Joint 0").transform;

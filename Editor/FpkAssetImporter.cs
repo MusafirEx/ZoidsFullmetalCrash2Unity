@@ -13,7 +13,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
     public enum FpkImportMode { ManifestOnly, SelectedEntries, AllSupportedEntries }
 
     // The source archive is never rewritten. Import artifacts live in Unity's Library cache.
-    [ScriptedImporter(3, "fpk")]
+    [ScriptedImporter(4, "fpk")]
     public sealed class FpkAssetImporter : ScriptedImporter
     {
         public FpkImportMode mode = FpkImportMode.ManifestOnly;
