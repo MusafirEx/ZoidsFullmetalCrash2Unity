@@ -23,6 +23,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         public int dffEntry = -2;
         [Tooltip("-2: automatic only if there is exactly one candidate; -1: none; otherwise an archive entry index.")]
         public int txdEntry = -2;
+        [Tooltip("Uniform source-unit conversion. Scales vertices, frame translations and inverse bind translations together.")]
+        [Min(0.000001f)] public float modelScale = 1f;
         public bool mirrorX = true;
         public bool shareIdenticalMaterials = true;
         [Tooltip("Experimental native Skin/HAnim binding. Unverified layouts remain static.")]
@@ -178,6 +180,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             foreach (int entry in dff)
             {
                 var model = GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning);
+                GameCubeAssetUtilities.ApplyUnitScale(model, modelScale);
                 hierarchyObjects += model.Frames.Count + model.Atomics.Count + 1;
                 if (hierarchyObjects > 16384) throw new InvalidDataException("Archive hierarchy object budget exceeded.");
                 Transform parent = stage.Root.transform;
@@ -273,7 +276,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .Append(" | Textures: ").Append(SumAssetCount(stage, typeof(Texture2D)))
                 .Append(" | Material assets: ").Append(SumAssetCount(stage, typeof(Material)))
                 .Append(" (").Append(materialSlotCount).AppendLine(" slots).")
-                .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.");
+                .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.")
+                .Append("Model scale: ").AppendLine(modelScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             if (experimentalSkinning)
             {
                 report.Append("Skinned atomics: ").Append(stage.SkinnedAtomics)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.11
+
+- Reorganize the FPK Inspector into Model, Rig, Animation and Materials tabs, preserving global permission, import mode, Apply/Revert and project presets.
+- Add searchable bounded imported asset and joint inventories, actual static/skinned renderer counts and read-only ANM metadata inspection. No ANM clip generation, root-motion Avatar support or external material remapping yet.
+- Add uniform model scale, default 1. Scale vertices, frame translations and inverse bind translations together so existing skin validation remains consistent. Source archive bytes and sub-asset identifiers are unchanged.
+- Add synthetic import scale checks for normal and mirrored rigs. Unity compilation and Edit Mode tests remain pending; importer revision is unchanged to avoid forcing all FPKs to reimport.
+
 ## 0.1.0-preview.10
 
 - Default new FPK importers to All Supported Entries; Manifest Only and Selected Entries remain available. Preserve existing serialized settings and explicit permission gating.

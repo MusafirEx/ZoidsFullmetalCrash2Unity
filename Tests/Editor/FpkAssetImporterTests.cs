@@ -89,8 +89,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             finally { AssetDatabase.DeleteAsset(folder); }
         }
 
-        [Test]
-        public void AuthorizedExperimentalSkinningEmbedsRigInSameArchive()
+        [TestCase(1f,false)]
+        [TestCase(2f,false)]
+        [TestCase(2f,true)]
+        public void AuthorizedExperimentalSkinningEmbedsRigInSameArchive(float scale,bool mirror)
         {
             string folder="Assets/FpkSkinSyntheticTest_"+Guid.NewGuid().ToString("N");
             AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
@@ -105,12 +107,19 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 importer.mode=FpkImportMode.SelectedEntries;
                 importer.authorized=true;
                 importer.experimentalSkinning=true;
+                importer.modelScale=scale;
+                importer.mirrorX=mirror;
                 importer.SaveAndReimport();
                 var root=AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 Assert.IsNotNull(root);
                 var rig=root.GetComponentsInChildren<SkinnedMeshRenderer>(true).Single();
                 Assert.AreEqual(2,rig.bones.Length);
                 Assert.AreEqual(4,rig.sharedMesh.boneWeights.Length);
+                float expected=mirror?-scale:scale;
+                Assert.AreEqual(expected,rig.sharedMesh.vertices[1].x,0.001f);
+                Assert.AreEqual(expected,rig.bones[1].localPosition.x,0.001f);
+                Assert.AreEqual(-expected,rig.sharedMesh.bindposes[1].m03,0.001f);
+                Assert.AreEqual(1f,rig.bones[1].localScale.x,0.001f);
                 Assert.AreEqual(path,AssetDatabase.GetAssetPath(rig.sharedMesh));
                 Assert.AreEqual(0,root.GetComponentsInChildren<MeshRenderer>(true).Length);
                 var report=AssetDatabase.LoadAllAssetsAtPath(path).OfType<TextAsset>().Single();

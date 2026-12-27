@@ -7,6 +7,43 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 {
     internal static class GameCubeAssetUtilities
     {
+        // Uniform change of coordinate units: S * M * inverse(S) preserves the
+        // rotation/scale block and multiplies only translations. Using the same
+        // operation on inverse binds keeps the rest-space skin validation valid.
+        internal static void ApplyUnitScale(GameCubeMeshDecoder.Model model, float scale)
+        {
+            if(float.IsNaN(scale)||float.IsInfinity(scale)||scale<0.000001f||scale>1000000f)
+                throw new InvalidDataException("Model scale must be finite and between 0.000001 and 1000000.");
+            if(scale==1f) return;
+
+            foreach(var frame in model.Frames)
+                frame.Local=ScaleTranslation(frame.Local,scale);
+            foreach(var geometry in model.Geometries)
+            {
+                for(int i=0;i<geometry.Positions.Count;i++)
+                    geometry.Positions[i]=ScalePosition(geometry.Positions[i],scale);
+                if(geometry.Skin!=null)
+                    for(int i=0;i<geometry.Skin.InverseBindMatrices.Length;i++)
+                        geometry.Skin.InverseBindMatrices[i]=ScaleTranslation(geometry.Skin.InverseBindMatrices[i],scale);
+            }
+        }
+
+        static Vector3 ScalePosition(Vector3 position,float scale)
+        {
+            Vector3 value=position*scale;
+            if(float.IsNaN(value.x)||float.IsNaN(value.y)||float.IsNaN(value.z)||
+               float.IsInfinity(value.x)||float.IsInfinity(value.y)||float.IsInfinity(value.z))
+                throw new InvalidDataException("Model scale overflows a source position or matrix translation.");
+            return value;
+        }
+
+        static Matrix4x4 ScaleTranslation(Matrix4x4 matrix,float scale)
+        {
+            Vector3 position=ScalePosition(new Vector3(matrix.m03,matrix.m13,matrix.m23),scale);
+            matrix.m03=position.x; matrix.m13=position.y; matrix.m23=position.z;
+            return matrix;
+        }
+
         internal static void SetTransform(Transform t, Matrix4x4 m, bool mirror)
         {
             if (mirror)

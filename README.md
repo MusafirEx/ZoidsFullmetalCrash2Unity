@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.10 — all-supported-entry default and reusable project import presets.**
+**Version 0.1.0-preview.11 — four-tab FPK Inspector, imported inventories, uniform model scale and read-only ANM inspection.**
 
 ## Install
 
@@ -45,7 +45,7 @@ The walker reads little-endian chunk headers, verifies root and parent bounds, c
 For original or otherwise authorized local assets. Select an `.fpk` file directly in Unity's Project window. The FPK ScriptedImporter exposes these Inspector settings:
 
 1. **Import Mode** defaults to **All Supported Entries** for new FPK imports. Choose **Selected Entries** for one explicitly selected DFF and/or TXD (automatic only if a single non-empty candidate exists), or **Manifest Only** for a read-only manifest. An explicit permission confirmation is still required before contents are decoded.
-2. Confirm permission to import/use these assets. Set **Mirror X** as desired (default on). **Share Identical Materials** defaults on. **Experimental Skinning** defaults off, preserving the previous static workflow.
+2. Confirm permission to import/use these assets. In **Model**, set **Scale Factor** (default 1) and **Mirror X** (default on). **Share Identical Materials** in Materials defaults on. **Experimental Skinning** defaults off, preserving the previous static workflow.
 3. Press **Apply**. Expand the FPK asset using the Project window foldout. Models (main GameObject when present), Mesh, Material, Texture2D, and an import-report TextAsset are registered under the same source asset path. A texture-only or manifest-only import uses the report as its main asset. The archive bytes are not modified; Unity stores imported objects in its normal Library artifact cache and importer settings in the FPK's `.meta` file. No separate `RW_*` folder or extracted source files are created.
 
 The material-sharing key is the supported rendered color (RGBA), resolved texture identity, and unresolved texture name when applicable. A single Lit shader is used for the current render pipeline. Materials with distinct supported properties are not merged. Original material effects and blending are still outside this decoder. Stable object identifiers are used for sub-assets on unchanged source and settings; externally edited embedded materials are not persistent overrides. Reimporting with changed parameters or material sharing can change subasset references. Create external editable variants only when deliberately needed.
@@ -53,6 +53,18 @@ The material-sharing key is the supported rendered color (RGBA), resolved textur
 Multiple dictionaries prefer an exact model/dictionary path stem match; otherwise a unique texture name may be used. Ambiguous names are reported rather than picked arbitrarily. All-mode imports are bounded to 128 entries, 128 MiB unpacked input, 16M pixels, 2M output vertices and additional hierarchy/material budgets. Unsupported or malformed selected contents produce an import report without partial assets. ANM and other formats remain diagnostic only.
 
 The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing and optional strict skinning rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing serialized FPK importer settings are preserved; new unconfirmed FPKs remain manifest-only until permission is confirmed. No game assets are bundled.
+
+## FPK Inspector tabs (preview.11)
+
+The Inspector retains the global import mode, permission confirmation, Apply/Revert and project Preset workflow. The tabs are:
+- **Model:** Scale Factor, Mirror X, DFF selection in Selected Entries mode, and searchable mesh/vertex/renderer inventory.
+- **Rig:** Experimental Skinning, actual imported static/skinned renderer counts, referenced joint paths and a searchable joint list. Generic Avatar and root-motion controls are not yet implemented.
+- **Animation:** searchable non-empty ANM entries; Inspect validates the selected archive payload and shows the existing read-only RenderWare animation metadata (header/keyframe byte budget). Copy ANM Metadata copies the report. No animation curves or playback are generated.
+- **Materials:** Share Identical Materials, TXD selection in Selected Entries mode, searchable generated material/texture inventory. External extraction and remapping are future work.
+
+The inventories show the last applied artifact, not unsaved Inspector settings. A refresh action and copyable import report are available across all tabs. Inventory lists display up to 80 matching rows with search to narrow results. Imported sub-assets remain under the FPK; no extra meshes, textures, clips or material files are created by looking at the Inspector.
+
+Scale Factor is a finite positive uniform source-unit conversion (0.000001 through 1000000). It scales position vectors and the translation columns of frame and inverse bind matrices together before native skin validation; normals, rotations, local scales, weights and UVs remain unchanged. Default 1 bypasses conversion. It does not change the independent standalone DFF/TXD importer. Existing FPK settings are retained and the importer revision is unchanged to avoid a project-wide automatic reimport. Apply or explicitly reimport to refresh an existing artifact.
 
 ## Project default import settings (preview.10)
 
