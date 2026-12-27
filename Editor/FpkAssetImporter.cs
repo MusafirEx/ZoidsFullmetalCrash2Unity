@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using UnityEditor;
 using UnityEditor.AssetImporters;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -27,6 +28,13 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         [Min(0.000001f)] public float modelScale = 1f;
         public bool mirrorX = true;
         public bool shareIdenticalMaterials = true;
+        public string externalTextureFolder = "";
+        public string externalTextureVariant = "0000";
+        [Tooltip("Explicitly collected texture-only FPK source GUIDs. Shared textures are referenced, never copied.")]
+        public string[] externalTextureArchiveGuids = Array.Empty<string>();
+        [Tooltip("Import validated two-endpoint ANM pairs only after confirming first-record order corresponds to HAnim node index order.")]
+        public bool confirmEndpointHAnimOrder;
+        public bool loopEndpointAnimations;
         [Tooltip("In All Supported Entries mode with multiple DFFs, keep completely decoded model entries when another DFF has a data/format error. Strict when disabled.")]
         public bool keepValidModelEntries = true;
         [Tooltip("Contextual mode uses independently validated rigid sibling geometries with the identical layout. Explicit preferences require visual review.")]
@@ -39,6 +47,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         public bool experimentalSkinning;
 
         internal const int MaxSelectedEntries = 128;
+        internal const int MaxTextureProviders = 128;
         const long MaxInputBytes = 128L * 1024 * 1024;
 
         internal static bool IsCandidate(FpkArchive.Entry entry, string extension) =>
@@ -72,6 +81,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         {
             public Texture2D Object;
             public string Id;
+            public bool External;
         }
 
         sealed class Stage
@@ -82,7 +92,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public int SkinnedAtomics, SkinFallbacks, AlternativeSkins;
             public readonly List<string> SkinDiagnostics = new List<string>();
             public readonly List<string> SkippedModels = new List<string>();
-            public int ImportedModels, RecoveryWarnings;
+            public int ImportedModels, RecoveryWarnings, AnimationCount, AnimationSkipped, AnimationTracks;
+            public readonly List<string> AnimationNotes = new List<string>();
             public readonly List<string> RecoveryNotes = new List<string>();
 
             public void Add(string id, Object obj)
@@ -112,8 +123,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         static TextureRef ResolveTexture(string name, int modelEntry, FpkArchive archive,
-            Dictionary<int, Dictionary<string, TextureRef>> dictionaries)
+            Dictionary<int, Dictionary<string, TextureRef>> dictionaries, out bool ambiguous)
         {
+            ambiguous=false;
             if (string.IsNullOrEmpty(name)) return null;
             // Prefer a dictionary with exactly matching archive path/stem, not merely a filename.
             TextureRef preferred = null;
@@ -123,13 +135,97 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     && pair.Value.TryGetValue(name, out var found))
                 { preferred = found; preferredCount++; }
             if (preferredCount == 1) return preferred;
-            if (preferredCount > 1) return null;
+            if (preferredCount > 1) { ambiguous=true; return null; }
             // A globally unique name is safe; duplicate names across dictionaries are ambiguous.
             TextureRef unique = null;
             int count = 0;
             foreach (var pair in dictionaries)
                 if (pair.Value.TryGetValue(name, out var found)) { unique = found; count++; }
+            ambiguous=count>1;
             return count == 1 ? unique : null;
+        }
+
+        internal static bool IsTextureProvider(FpkArchive archive) =>
+            Candidates(archive,".dff").Count==0 && Candidates(archive,".txd").Count>0;
+
+        // Collection runs only from the Inspector; the import uses the fixed GUID list.
+        internal static string[] CollectTextureProviders(string root,string variant,out string diagnostic)
+        {
+            if(string.IsNullOrWhiteSpace(root)||!AssetDatabase.IsValidFolder(root) ||
+                !(root=="Assets"||root.StartsWith("Assets/",StringComparison.Ordinal)))
+                throw new InvalidDataException("Choose an existing folder under Assets.");
+            var found=AssetDatabase.FindAssets("",new[]{root}).Distinct(StringComparer.Ordinal).ToArray();
+            var paths=found.Select(g=>(guid:g,path:AssetDatabase.GUIDToAssetPath(g)))
+                .Where(x=>string.Equals(Path.GetExtension(x.path),".fpk",StringComparison.OrdinalIgnoreCase) &&
+                    (string.IsNullOrWhiteSpace(variant)||string.Equals(Path.GetFileNameWithoutExtension(x.path),variant.Trim(),StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(x=>x.path,StringComparer.Ordinal).ToArray();
+            if(paths.Length>512) throw new InvalidDataException("More than 512 candidate archives. Narrow the provider folder or filename filter.");
+            var accepted=new List<string>();
+            int rejected=0,permissionPending=0;
+            foreach(var item in paths)
+            {
+                try
+                {
+                    if(!IsTextureProvider(FpkArchive.ReadFile(item.path))) { rejected++; continue; }
+                    if(accepted.Count>=MaxTextureProviders) throw new InvalidOperationException("Too many texture providers. Narrow the variant filter.");
+                    accepted.Add(item.guid);
+                    var importer=AssetImporter.GetAtPath(item.path) as FpkAssetImporter;
+                    if(importer==null||!importer.authorized||importer.mode==FpkImportMode.ManifestOnly) permissionPending++;
+                }
+                catch(InvalidDataException) { rejected++; }
+                catch(IOException) { rejected++; }
+                catch(UnauthorizedAccessException) { rejected++; }
+            }
+            diagnostic="Texture-only FPK providers: "+accepted.Count+"; rejected/non-provider: "+rejected+
+                "; permission/import mode pending: "+permissionPending+".";
+            return accepted.ToArray();
+        }
+
+        Dictionary<string,List<TextureRef>> LoadExternalTextures(AssetImportContext ctx,StringBuilder report)
+        {
+            var result=new Dictionary<string,List<TextureRef>>(StringComparer.OrdinalIgnoreCase);
+            var guids=(externalTextureArchiveGuids??Array.Empty<string>()).Where(g=>!string.IsNullOrWhiteSpace(g))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if(guids.Length>MaxTextureProviders) throw new InvalidDataException("External texture provider count exceeds "+MaxTextureProviders+".");
+            int sourceCount=0,textureCount=0;
+            foreach(string guid in guids)
+            {
+                string path=AssetDatabase.GUIDToAssetPath(guid);
+                if(string.IsNullOrEmpty(path)||string.Equals(path,ctx.assetPath,StringComparison.OrdinalIgnoreCase)||
+                    !path.StartsWith("Assets/",StringComparison.Ordinal)||!string.Equals(Path.GetExtension(path),".fpk",StringComparison.OrdinalIgnoreCase))
+                { report.AppendLine("External texture source skipped: invalid/moved/self GUID "+guid); continue; }
+                try
+                {
+                    // Reject all model-bearing sources before declaring artifact dependencies:
+                    // texture-only providers never consume external textures, so no cycles.
+                    if(!IsTextureProvider(FpkArchive.ReadFile(path)))
+                    { report.AppendLine("External texture source skipped (not texture-only): "+path); continue; }
+                    ctx.DependsOnArtifact(path);
+                    var provider=AssetImporter.GetAtPath(path) as FpkAssetImporter;
+                    if(provider==null||!provider.authorized||provider.mode==FpkImportMode.ManifestOnly)
+                    { report.AppendLine("External texture source permission/import pending: "+path); continue; }
+                    int available=0;
+                    foreach(var texture in AssetDatabase.LoadAllAssetsAtPath(path).OfType<Texture2D>())
+                    {
+                        if(texture==null||string.IsNullOrEmpty(texture.name)) continue;
+                        if(!AssetDatabase.TryGetGUIDAndLocalFileIdentifier(texture,out string actualGuid,out long localId)) continue;
+                        if(!string.Equals(actualGuid,guid,StringComparison.OrdinalIgnoreCase)) continue;
+                        if(++textureCount>8192) throw new InvalidOperationException("External texture lookup exceeds 8192 sub-assets.");
+                        string id="external:"+actualGuid+":"+localId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        if(!result.TryGetValue(texture.name,out var list)) result.Add(texture.name,list=new List<TextureRef>());
+                        if(!list.Any(x=>x.Id==id)) list.Add(new TextureRef { Object=texture,Id=id,External=true });
+                        available++;
+                    }
+                    sourceCount++;
+                    if(available==0) report.AppendLine("External source has no imported Texture2D sub-assets: "+path);
+                }
+                catch(InvalidDataException ex) { report.AppendLine("External source rejected: "+path+": "+ex.Message); }
+                catch(IOException ex) { report.AppendLine("External source read failed: "+path+": "+ex.Message); }
+                catch(UnauthorizedAccessException ex) { report.AppendLine("External source inaccessible: "+path+": "+ex.Message); }
+            }
+            report.AppendLine("External texture sources loaded: "+sourceCount+" / "+guids.Length+
+                "; texture sub-assets: "+textureCount+"; ambiguous names: "+result.Count(x=>x.Value.Count>1)+".");
+            return result;
         }
 
         public static string MaterialKey(Color32 color, string textureId, string requestedName)
@@ -157,8 +253,44 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
         }
 
+        static string AnimationStem(string entry)
+        {
+            string s=Stem(entry);
+            return s.EndsWith("_gc",StringComparison.OrdinalIgnoreCase)?s.Substring(0,s.Length-3):s;
+        }
+        void TryAddEndpointAnimation(Stream stream,FpkArchive archive,int entry,GameCubeMeshDecoder.Model model,Transform[] frames,Stage stage)
+        {
+            string stem=AnimationStem(archive.Entries[entry].Name);
+            var matches=Candidates(archive,".anm").Where(i=>string.Equals(AnimationStem(archive.Entries[i].Name),stem,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(matches.Length==0) return;
+            try
+            {
+                if(matches.Length!=1||Candidates(archive,".dff").Count(i=>string.Equals(AnimationStem(archive.Entries[i].Name),stem,StringComparison.OrdinalIgnoreCase))!=1)
+                    throw new InvalidDataException("Ambiguous model/animation path match.");
+                int anm=matches[0];
+                if(archive.Entries[anm].UnpackedSize>RwEndpointAnimation.MaxBytes)
+                    throw new InvalidDataException("Animation payload exceeds endpoint budget.");
+                var data=DecodeEntry(archive,anm,()=>RwEndpointAnimation.Read(FpkArchive.ReadEntry(stream,anm)));
+                if(stage.AnimationTracks+data.Tracks.Length>8192)
+                    throw new InvalidDataException("Archive animation track budget exceeded.");
+                var clip=RwEndpointAnimation.CreateClip(data,model,frames,stage.Root.transform,modelScale,mirrorX,
+                    loopEndpointAnimations,Path.GetFileNameWithoutExtension(archive.Entries[anm].Name.Replace('\\','/')),out int restMatches);
+                stage.Add("animation:"+entry+":"+anm,clip);
+                stage.AnimationCount++;
+                stage.AnimationTracks+=data.Tracks.Length;
+                if(stage.AnimationNotes.Count<40) stage.AnimationNotes.Add("ANM ["+anm+"]: "+data.Tracks.Length+
+                    " endpoint tracks; initial poses matching rest transforms: "+restMatches+"/"+data.Tracks.Length+
+                    ". Track order is explicitly confirmed, not derived from links.");
+            }
+            catch(Exception ex) when(ex is InvalidDataException||ex is OverflowException||ex is ArgumentException)
+            {
+                stage.AnimationSkipped++;
+                if(stage.AnimationNotes.Count<40) stage.AnimationNotes.Add("ANM for DFF ["+entry+"] skipped: "+ex.Message);
+            }
+        }
+
         void Build(Stream stream, FpkArchive archive, List<int> dff, List<int> txd, Stage stage,
-            StringBuilder report, string rootName)
+            StringBuilder report, string rootName, AssetImportContext ctx)
         {
             if (dff.Count + txd.Count == 0) throw new InvalidDataException("No non-empty supported DFF/TXD entries selected.");
             if (dff.Count + txd.Count > MaxSelectedEntries) throw new InvalidDataException("Too many entries; import a selected pair instead.");
@@ -197,6 +329,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
             }
 
+            var externalTextures=dff.Count>0?LoadExternalTextures(ctx,report):new Dictionary<string,List<TextureRef>>(StringComparer.OrdinalIgnoreCase);
+            var externalUsed=new HashSet<string>(StringComparer.Ordinal);
             bool isolateModelErrors = mode == FpkImportMode.AllSupportedEntries && dff.Count > 1 && keepValidModelEntries;
             var shared = new Dictionary<string, Material>(StringComparer.Ordinal);
             foreach (int entry in dff)
@@ -204,7 +338,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 GameCubeMeshDecoder.Model model;
                 try
                 {
-                    model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning, gxAmbiguityMode, recoverInvalidNormals, recoverTriangleCounts));
+                    model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning, gxAmbiguityMode, recoverInvalidNormals, recoverTriangleCounts, readHAnim:confirmEndpointHAnimOrder));
                 }
                 catch (InvalidDataException ex) when (isolateModelErrors)
                 {
@@ -272,7 +406,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     for (int j = 0; j < mats[i].Length; j++)
                     {
                         var info = geometry.Materials[j];
-                        var texture = ResolveTexture(info.TextureName, entry, archive, dictionaries);
+                        var texture = ResolveTexture(info.TextureName, entry, archive, dictionaries,out bool localAmbiguous);
+                        if(texture==null&&!localAmbiguous&&!string.IsNullOrEmpty(info.TextureName)&&
+                            externalTextures.TryGetValue(info.TextureName,out var providerMatches)&&providerMatches.Count==1)
+                            texture=providerMatches[0];
+                        if(texture!=null&&texture.External) externalUsed.Add(texture.Id);
                         if (texture == null && !string.IsNullOrEmpty(info.TextureName)) unresolved.Add(info.TextureName);
                         string key = MaterialKey(info.Color, texture?.Id, info.TextureName);
                         if (!shareIdenticalMaterials) key += "|slot:" + entry + ":" + i + ":" + j;
@@ -319,6 +457,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     obj.AddComponent<MeshFilter>().sharedMesh = meshes[atomic.Geometry];
                     obj.AddComponent<MeshRenderer>().sharedMaterials = mats[atomic.Geometry];
                 }
+                if(confirmEndpointHAnimOrder)
+                    TryAddEndpointAnimation(stream,archive,entry,model,frames,stage);
                 stage.ImportedModels++;
             }
             if (stage.SkippedModels.Count > 0)
@@ -336,6 +476,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .Append(" (").Append(materialSlotCount).AppendLine(" slots).")
                 .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.")
                 .Append("Model scale: ").AppendLine(modelScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            report.AppendLine("External texture references used: " + externalUsed.Count);
+            report.AppendLine("ANM clips: "+stage.AnimationCount+" | tracks: "+stage.AnimationTracks+" | skipped pairs: "+stage.AnimationSkipped+
+                (confirmEndpointHAnimOrder?" | explicit HAnim-order confirmation enabled; review poses.":" | metadata only; HAnim order not confirmed."));
+            foreach(var note in stage.AnimationNotes) report.AppendLine(note);
             report.AppendLine("GX layout ambiguities resolved by evidence: " + resolvedLayouts);
             report.AppendLine("GX strip triangle budgets validated: " + stripBudgetMatches);
             report.AppendLine("Recovery warnings: " + stage.RecoveryWarnings);
@@ -353,7 +497,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if(stage.AlternativeSkins>alternativeNotes.Count) report.AppendLine("Additional alternative layout results omitted.");
                 foreach (var note in skinNotes) report.AppendLine(note);
                 if (stage.SkinFallbacks > skinNotes.Count) report.AppendLine("Additional fallback reasons omitted.");
-                report.AppendLine("Experimental strict HAnim/skin binding; animated bounds and ANM are not decoded.");
+                report.AppendLine("Experimental strict HAnim/skin binding; animated bounds are not decoded.");
             }
             else if (skin) report.AppendLine("Skin data detected but NOT applied; enable Experimental Skinning to try validated binding.");
             else report.AppendLine("Static native geometry.");
@@ -379,7 +523,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             throw new InvalidDataException("Unknown import mode.");
                         var models = SelectEntries(archive, ".dff", dffEntry, mode);
                         var textures = SelectEntries(archive, ".txd", txdEntry, mode);
-                        Build(stream, archive, models, textures, stage, report, name);
+                        Build(stream, archive, models, textures, stage, report, name, ctx);
                         imported = true;
                     }
                     else report.AppendLine("Manifest only. Choose an import mode and confirm permission in the Inspector to import supported contents.");

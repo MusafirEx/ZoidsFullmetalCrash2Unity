@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.16
+
+- Collect texture-only FPK providers by Assets folder and exact filename; resolve unambiguous names with existing imported texture sub-assets, artifact dependencies and explicit permission. No copied textures or extracted directories.
+- Optional bounded type-1 endpoint ANM converter; require explicit HAnim-order confirmation, a unique matching model stem, one-to-one 36-byte end-to-start offsets and unambiguous HAnim transform paths. Preserve endpoint times, position/rotation, unit conversion and loop choice; unsupported animations remain diagnostic-only.
+- Add original synthetic integration and malformed-input tests. Unity execution remains pending; manually reimport affected archives.
+
 ## 0.1.0-preview.15
 
 - Read-only sibling voting for unresolved GX layouts in the same clump: at least two exact matching rigid single-bone interpretations with no conflict, identical descriptor/primitive signature and validated skin. Label contextual decisions; expose explicit selector/no-selector preferences for independently valid otherwise unresolved candidates. Strict mode remains available; no asset-specific overrides.

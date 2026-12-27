@@ -274,9 +274,14 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             catch(Exception ex) { animationReport="ANM metadata inspection failed: "+ex.Message; }
         }
 
-        void DrawAnimation()
+        void DrawAnimation(bool editable)
         {
-            EditorGUILayout.HelpBox("ANM inspection only. Keyframe layout, bone tracks, AnimationClip generation and playback are not implemented yet.",MessageType.Info);
+            using(new EditorGUI.DisabledScope(!editable))
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("confirmEndpointHAnimOrder"),new GUIContent("Confirm endpoint HAnim order"));
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("loopEndpointAnimations"),new GUIContent("Loop endpoint clips"));
+            }
+            EditorGUILayout.HelpBox("Experimental: only exact two-endpoint tracks with validated byte-offset links and a unique matching HAnim hierarchy are supported. Confirm that the order of first records matches HAnim node indices before enabling. Review the resulting poses; no scale curves or intermediate source keys are invented.",MessageType.Info);
             Section("ANM archive entries");
             animationSearch=EditorGUILayout.TextField("Search entries",animationSearch);
             int total=0,matching=0;
@@ -315,12 +320,39 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             DrawBoundedAssets(clips,"",x=>x.length.ToString("0.###")+" s");
         }
 
+        string textureProviderStatus="";
         void DrawMaterials(bool editable)
         {
             using(new EditorGUI.DisabledScope(!editable))
                 EditorGUILayout.PropertyField(serializedObject.FindProperty("shareIdenticalMaterials"),new GUIContent("Share Identical Materials"));
             if(editable&&serializedObject.FindProperty("mode").enumValueIndex==(int)FpkImportMode.SelectedEntries)
                 EntryPopup("txdEntry","TXD entry",".txd");
+            Section("Shared texture sources");
+            var folder=serializedObject.FindProperty("externalTextureFolder");
+            var variant=serializedObject.FindProperty("externalTextureVariant");
+            var sources=serializedObject.FindProperty("externalTextureArchiveGuids");
+            using(new EditorGUI.DisabledScope(!editable))
+            {
+                EditorGUILayout.PropertyField(folder,new GUIContent("External Texture Folder"));
+                EditorGUILayout.PropertyField(variant,new GUIContent("Exact FPK filename"));
+                if(GUILayout.Button("Collect Texture Sources"))
+                {
+                    try
+                    {
+                        var guids=FpkAssetImporter.CollectTextureProviders(folder.stringValue,variant.stringValue,out textureProviderStatus);
+                        sources.arraySize=guids.Length;
+                        for(int i=0;i<guids.Length;i++) sources.GetArrayElementAtIndex(i).stringValue=guids[i];
+                    }
+                    catch(Exception ex) { textureProviderStatus=ex.Message; }
+                }
+                if(GUILayout.Button("Clear Sources")) { sources.arraySize=0; textureProviderStatus="Sources cleared."; }
+            }
+            EditorGUILayout.LabelField("Collected providers",sources.arraySize.ToString());
+            for(int i=0;i<Math.Min(sources.arraySize,12);i++)
+                EditorGUILayout.LabelField(AssetDatabase.GUIDToAssetPath(sources.GetArrayElementAtIndex(i).stringValue),EditorStyles.miniLabel);
+            if(sources.arraySize>12) EditorGUILayout.LabelField("Additional providers not shown.");
+            if(!string.IsNullOrEmpty(textureProviderStatus)) EditorGUILayout.HelpBox(textureProviderStatus,MessageType.Info);
+            EditorGUILayout.HelpBox("Collect from an existing Assets folder (for example Assets/arms), with an exact archive filename such as 0000 (blank = all). Authorize and import the texture-only source FPKs separately. Local textures take priority; ambiguous external names are left unresolved. Re-collect when the source list changes.",MessageType.Info);
             Section("Imported material assets");
             EditorGUILayout.LabelField("Materials",materials.Length.ToString());
             EditorGUILayout.LabelField("Textures",textures.Length.ToString());
@@ -328,7 +360,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             DrawBoundedAssets(materials,materialSearch,x=>x.shader!=null?x.shader.name:"No shader");
             Section("Imported texture assets");
             DrawBoundedAssets(textures,materialSearch,x=>x.width+" × "+x.height+" | "+x.format);
-            EditorGUILayout.HelpBox("Materials and textures remain embedded in the FPK. External extraction and remapping are not implemented yet.",MessageType.Info);
+            EditorGUILayout.HelpBox("Local materials and textures remain embedded in the FPK. Shared texture references point directly at the source FPK sub-assets; no external copies are created.",MessageType.Info);
         }
 
         public override void OnInspectorGUI()
@@ -365,7 +397,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             {
                 case 0: DrawModel(editable); break;
                 case 1: DrawRig(editable); break;
-                case 2: DrawAnimation(); break;
+                case 2: DrawAnimation(editable); break;
                 case 3: DrawMaterials(editable); break;
             }
             Section("Import report");

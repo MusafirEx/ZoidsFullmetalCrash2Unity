@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.15 — contextual GX evidence, opt-in layout preferences, bounded normal/count recovery and split-palette remap.**
+**Version 0.1.0-preview.16 — shared texture-only FPK references and opt-in validated endpoint ANM clips.**
 
 ## Install
 
@@ -35,6 +35,18 @@ The report distinguishes model-present, partial-model-present, manifest-only, pe
 DFF auditing lists declared/checked geometries, failures with geometry and payload offsets, skin-layout fallbacks, GX ambiguities resolved by evidence, validated strip triangle budgets and split-skin footers. TXD checks supported header format, palette and mip-byte budgets without creating pixels. ANM checks metadata only. This does not prove complete clump, rig, renderer, pixel or animation correctness. The source container and importer settings remain unchanged; no extracted files or generated model/texture assets are written by the scanner.
 
 When two GX corner interpretations independently produce the declared triangles, preview.13 compares their per-split raw corner counts and total against BinMesh. An exact, fully covered, non-conflicting multi-bone matrix-selector Skin palette can corroborate the extra selector. Conflicting or insufficient evidence retains the ambiguity error rather than guessing. Import failures now include the archive path, entry index/name and geometry context when available. Reimport selected affected files manually to apply the decoder change; the importer revision is intentionally unchanged.
+
+### Preview.16: shared FPK textures and endpoint animation (experimental)
+
+For locally supplied assets you have permission to use:
+
+1. Import texture-only source FPKs using All Supported Entries and confirm permission. Do not extract them.
+2. Select the model FPK. In **Materials**, set **External Texture Folder** to the source folder (for example `Assets/arms`), and **Exact FPK filename** to the intended archive filename without extension (for example `0000`); leave blank only if all variants should be searched. Click **Collect Texture Sources** and Apply. Only manifest-validated nonempty TXD-bearing archives without DFF are accepted. The list contains explicit source GUIDs; re-collect when sources change.
+3. Materials first resolve local dictionaries, then a unique matching external texture name. Duplicate names are never resolved arbitrarily; change the source selection if ambiguous. External textures are referenced from source-archive sub-assets via artifact dependencies, not duplicated. Permission is not granted automatically. Only already imported texture sub-assets can be referenced.
+
+**Animation**: inspect the nonempty ANM entries and verify the HAnim node order independently. Enable **Confirm endpoint HAnim order** only if the source first-record sequence is known to correspond to HAnim indices, and optionally **Loop endpoint clips**. Apply. A unique model/ANM path-stem pair (optional platform suffix `_gc`) must pass exact type-1/version-0x100 and 36-byte record budget checks, start/end-only timestamps, near-unit quaternions, finite positions and one-to-one end-to-start byte-offset links. A unique HAnim table and unique transform bindings are required. The resulting clip is embedded in the source FPK, uses two endpoint keys per transform component, original duration, normalized quaternion signs, and the model's unit scale/X reflection; no scale curves, missing tracks, or intermediate keys are manufactured. The rest-pose match count is a diagnostic, not evidence of track order. Unverified or unsupported ANM stays metadata-only, without preventing a valid model import. Enable experimental skinning separately when the geometry requires it. Review poses and loop behavior in Unity before reuse. A clip does not install an Animator Controller or root-motion configuration.
+
+Synthetic tests cover texture reference identity, unchanged archives, endpoint pairing, invalid links/times, confirmation gate, scale/reflection and loop setting. Unity compilation, integration tests and actual model/clip appearance still require local verification. The importer revision remains unchanged; reimport affected FPKs manually.
 
 ### Preview.15 recovery and GX settings
 
@@ -84,7 +96,7 @@ For original or otherwise authorized local assets. Select an `.fpk` file directl
 
 The material-sharing key is the supported rendered color (RGBA), resolved texture identity, and unresolved texture name when applicable. A single Lit shader is used for the current render pipeline. Materials with distinct supported properties are not merged. Original material effects and blending are still outside this decoder. Stable object identifiers are used for sub-assets on unchanged source and settings; externally edited embedded materials are not persistent overrides. Reimporting with changed parameters or material sharing can change subasset references. Create external editable variants only when deliberately needed.
 
-Multiple dictionaries prefer an exact model/dictionary path stem match; otherwise a unique texture name may be used. Ambiguous names are reported rather than picked arbitrarily. All-mode imports are bounded to 128 entries, 128 MiB unpacked input, 16M pixels, 2M output vertices and additional hierarchy/material budgets. Unsupported or malformed selected contents produce an import report without partial assets. ANM and other formats remain diagnostic only.
+Multiple dictionaries prefer an exact model/dictionary path stem match; otherwise a unique texture name may be used. Ambiguous names are reported rather than picked arbitrarily. All-mode imports are bounded to 128 entries, 128 MiB unpacked input, 16M pixels, 2M output vertices and additional hierarchy/material budgets. Unsupported or malformed selected contents produce an import report without partial assets. ANM defaults to diagnostic-only; optional endpoint import is described below. Other formats remain diagnostic-only.
 
 The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing and optional strict skinning rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing serialized FPK importer settings are preserved; new unconfirmed FPKs remain manifest-only until permission is confirmed. No game assets are bundled.
 
@@ -93,8 +105,8 @@ The old manual import window is now **standalone DFF/TXD only**: it organizes op
 The Inspector retains the global import mode, permission confirmation, Apply/Revert and project Preset workflow. The tabs are:
 - **Model:** Scale Factor, Mirror X, DFF selection in Selected Entries mode, and searchable mesh/vertex/renderer inventory.
 - **Rig:** Experimental Skinning, actual imported static/skinned renderer counts, referenced joint paths and a searchable joint list. Generic Avatar and root-motion controls are not yet implemented.
-- **Animation:** searchable non-empty ANM entries; Inspect validates the selected archive payload and shows the existing read-only RenderWare animation metadata (header/keyframe byte budget). Copy ANM Metadata copies the report. No animation curves or playback are generated.
-- **Materials:** Share Identical Materials, TXD selection in Selected Entries mode, searchable generated material/texture inventory. External extraction and remapping are future work.
+- **Animation:** searchable non-empty ANM entries; Inspect validates the selected archive payload and shows the existing read-only RenderWare animation metadata (header/keyframe byte budget). Copy ANM Metadata copies the report. An explicit HAnim-order confirmation enables the bounded endpoint-only converter described below.
+- **Materials:** Share Identical Materials, TXD selection in Selected Entries mode, searchable generated material/texture inventory. Shared texture-only FPK sources can be collected by folder and exact filename filter.
 
 The inventories show the last applied artifact, not unsaved Inspector settings. A refresh action and copyable import report are available across all tabs. Inventory lists display up to 80 matching rows with search to narrow results. Imported sub-assets remain under the FPK; no extra meshes, textures, clips or material files are created by looking at the Inspector.
 
@@ -115,7 +127,7 @@ For a project containing files you are authorized to use, configure one FPK with
 For original or otherwise authorized local assets. The same decoder is used by both import workflows.
 - The importer parses native float position, normal, UV/UV2 and color attributes with separate 8- or 16-bit indices, GX triangle lists/strips/fans and BinMesh material slots. It tries optional one-byte corner selectors and rejects unresolved ambiguous layouts or unsupported triangle-count mismatches. Frame hierarchy and representable local TRS are preserved. Unsupported platforms, attribute layouts and malformed bounds fail explicitly.
 - Texture support: GameCube C4/C8 with RGB565 or RGB5A3 palettes, plus non-paletted RGB565 and RGB5A3 with 16-bit depth and palette type -1. Tiled edge cropping, base mip decoded to RGBA32. Material texture names match case-insensitively. Alpha is preserved in texture pixels, but materials use opaque Lit shading; original blending, filtering, mipmaps and material effects are not reproduced.
-- **Experimental Skinning (optional):** decodes the bounded GameCube native Skin layout with one rigid influence or up to four 1/128-quantized influences, inverse bind matrices and HAnim frame ID-to-node-index mapping. Source-position indices are retained across UV/normal seams so split Unity vertices inherit the same original weight. A skinned renderer is created only if a unique complete HAnim hierarchy and used inverse-bind matrices agree with the imported atomic, model-root or HAnim-root rest coordinate space (including optional X reflection). Unsupported or ambiguous Skin/HAnim layouts remain static, with a reason in the report. No missing bindposes or weights are invented. The experimental renderer uses four-bone quality and Update When Offscreen to avoid relying on unverified animation bounds. ANM playback, animation curves, original material effects and animated bounds are not implemented. Only synthetic inputs were created for this release; no proprietary assets are supplied.
+- **Experimental Skinning (optional):** decodes the bounded GameCube native Skin layout with one rigid influence or up to four 1/128-quantized influences, inverse bind matrices and HAnim frame ID-to-node-index mapping. Source-position indices are retained across UV/normal seams so split Unity vertices inherit the same original weight. A skinned renderer is created only if a unique complete HAnim hierarchy and used inverse-bind matrices agree with the imported atomic, model-root or HAnim-root rest coordinate space (including optional X reflection). Unsupported or ambiguous Skin/HAnim layouts remain static, with a reason in the report. No missing bindposes or weights are invented. The experimental renderer uses four-bone quality and Update When Offscreen to avoid relying on unverified animation bounds. Original material effects, general ANM decoding and animated bounds are not implemented. See preview.16 for endpoint-only curves. Only synthetic inputs were created for this release; no proprietary assets are supplied.
 - Synthetic unit triangle and colored swatch tests cover corner index widths, optional selectors, handedness, texture palette alpha, C4 edge cropping and invalid chunk rejection. Preview.6 adds synthetic FPK importer integration tests for actual same-path sub-assets, optional material deduplication, unchanged archive bytes, stable local identifiers on reimport and no output folder. Preview.7 additionally adds original synthetic two-bone fixtures for rigid and blended weights, HAnim index ordering, UV seams, invalid weight fallback, mirrored/clump-relative bindposes, baked vertex displacement, and FPK sub-asset rig integration. These Unity integration tests and compilation remain pending.
 
 ## Short native Skin payloads (preview.8)
@@ -128,7 +140,7 @@ Some native GameCube geometries declare several used bones but only one influenc
 
 ## Using experimental skinning
 
-Select an authorized FPK already configured for DFF import, enable **Experimental Skinning**, then Apply. Expand the FPK and inspect the main imported GameObject and ImportReport. A validated atomic uses a SkinnedMeshRenderer; unsupported or mismatched atomics retain a MeshFilter/MeshRenderer. The console reports the counts. Existing FPK settings and original archive bytes remain unchanged by the package update; the importer version is bumped to rebuild artifacts. Before enabling skinning, be aware that changing renderer types or source-space placement may affect overrides on existing instances. No AnimationClip is generated.
+Select an authorized FPK already configured for DFF import, enable **Experimental Skinning**, then Apply. Expand the FPK and inspect the main imported GameObject and ImportReport. A validated atomic uses a SkinnedMeshRenderer; unsupported or mismatched atomics retain a MeshFilter/MeshRenderer. The console reports the counts. Existing FPK settings and original archive bytes remain unchanged by the package update; the importer version is bumped to rebuild artifacts. Before enabling skinning, be aware that changing renderer types or source-space placement may affect overrides on existing instances. No AnimationClip is generated by skinning alone.
 
 ## Observations from Unity Project inventory
 
@@ -141,7 +153,7 @@ Select an authorized FPK already configured for DFF import, enable **Experimenta
 
 - Run the manifest reader on character directories to identify the actual internal formats.
 - Validate parsers using synthetic fixtures and authorized inputs.
-- Expand the general importer after validating layout variants using synthetic or otherwise authorized files. Additional native skin layouts and animation remain future work.
+- Expand the general importer after validating layout variants using synthetic or otherwise authorized files. Additional native skin layouts and general animation remain future work.
 - Keep importers Editor-only and do not bundle proprietary assets.
 
 ## Format references

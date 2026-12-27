@@ -105,7 +105,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         public static Model Decode(byte[] data,bool decodeSkin=false,
-            GxAmbiguityMode ambiguity=GxAmbiguityMode.Strict,bool recoverNormals=false,bool recoverCounts=false)
+            GxAmbiguityMode ambiguity=GxAmbiguityMode.Strict,bool recoverNormals=false,bool recoverCounts=false,bool readHAnim=false)
         {
             var r=new RwImportReader(data);
             var clump=r.Root(0x10);
@@ -137,7 +137,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     matrix.SetColumn(j,new Vector4(v.x,v.y,v.z,j==3?1:0));
                 }
                 var frame=new Frame { Name=i<names.Count && names[i].Length>0?names[i]:"Frame_"+i,Parent=parent,Local=matrix };
-                if(decodeSkin && frameExtensions.Count==count)
+                if((decodeSkin||readHAnim) && frameExtensions.Count==count)
                 {
                     try
                     {
@@ -155,7 +155,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         frame.HAnimId=null; frame.HAnimNodeIds=null; frame.HAnimIssue=ex.Message;
                     }
                 }
-                else if(decodeSkin) frame.HAnimIssue="Frame extensions cannot be associated unambiguously.";
+                else if(decodeSkin||readHAnim) frame.HAnimIssue="Frame extensions cannot be associated unambiguously.";
                 model.Frames.Add(frame);
             }
             for(int i=0;i<count;i++)

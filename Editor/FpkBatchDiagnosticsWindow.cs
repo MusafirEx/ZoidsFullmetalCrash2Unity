@@ -161,7 +161,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if (importer != null)
                     line.Append(" | mode=").Append(importer.mode).Append(", permission=").Append(importer.authorized)
                         .Append(", skin=").Append(importer.experimentalSkinning).Append(", GX mode=").Append(importer.gxAmbiguityMode)
-                        .Append(", recover normals=").Append(importer.recoverInvalidNormals).Append(", recover counts=").Append(importer.recoverTriangleCounts).Append(", keep valid DFF=").Append(importer.keepValidModelEntries).Append(", selected DFF/TXD=").Append(chosenDff).Append('/').Append(chosenTxd);
+                        .Append(", recover normals=").Append(importer.recoverInvalidNormals).Append(", recover counts=").Append(importer.recoverTriangleCounts).Append(", keep valid DFF=").Append(importer.keepValidModelEntries).Append(", selected DFF/TXD=").Append(chosenDff).Append('/').Append(chosenTxd)
+                        .Append(", texture sources=").Append(importer.externalTextureArchiveGuids?.Length??0)
+                        .Append(", endpoint order confirmed=").Append(importer.confirmEndpointHAnimOrder);
                 if(recovered) line.Append(" | ").Append(Short(recoveryLine));
                 if (partial)
                 {

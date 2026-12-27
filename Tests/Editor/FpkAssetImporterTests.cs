@@ -243,5 +243,102 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
             finally { AssetDatabase.DeleteAsset(folder); }
         }
+
+        static byte[] EndpointFixture(bool duplicate=false,bool intermediate=false)
+        {
+            using(var stream=new MemoryStream())
+            using(var w=new BinaryWriter(stream))
+            {
+                w.Write(0x1Bu); w.Write(20u+4u*36u); w.Write(0x1803FFFFu);
+                w.Write(0x100u); w.Write(1u); w.Write(4u); w.Write(0u); w.Write(2f);
+                void Record(float time,float x,uint prev)
+                {
+                    w.Write(time); w.Write(0f); w.Write(0f); w.Write(0f); w.Write(1f);
+                    w.Write(x); w.Write(0f); w.Write(0f); w.Write(prev);
+                }
+                Record(0,0,uint.MaxValue); Record(0,1,uint.MaxValue);
+                Record(intermediate?1:2,3,36); Record(2,0,duplicate?36u:0u);
+                return stream.ToArray();
+            }
+        }
+
+        [Test]
+        public void EndpointRecordsRequireOneToOneByteOffsetLinks()
+        {
+            var data=RwEndpointAnimation.Read(EndpointFixture());
+            Assert.AreEqual(2,data.Tracks.Length);
+            Assert.AreEqual(2f,data.Duration);
+            Assert.AreEqual(0f,data.Tracks[0].End.Position.x);
+            Assert.AreEqual(3f,data.Tracks[1].End.Position.x);
+            Assert.Throws<InvalidDataException>(()=>RwEndpointAnimation.Read(EndpointFixture(duplicate:true)));
+            Assert.Throws<InvalidDataException>(()=>RwEndpointAnimation.Read(EndpointFixture(intermediate:true)));
+        }
+
+        [Test]
+        public void EndpointImportRequiresExplicitOrderConfirmationAndEmbedsClip()
+        {
+            string folder="Assets/FpkEndpointSyntheticTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string path=folder+"/rig.fpk";
+            byte[] original=MakeFpk(("unit_gc.dff",GameCubeSkinTests.MakeModel()),("unit.anm",EndpointFixture()));
+            try
+            {
+                File.WriteAllBytes(path,original);
+                AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
+                var importer=(FpkAssetImporter)AssetImporter.GetAtPath(path);
+                importer.authorized=true; importer.mode=FpkImportMode.AllSupportedEntries;
+                importer.experimentalSkinning=true; importer.mirrorX=true; importer.modelScale=2;
+                importer.confirmEndpointHAnimOrder=false;
+                importer.SaveAndReimport();
+                Assert.AreEqual(0,AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().Count());
+                importer=(FpkAssetImporter)AssetImporter.GetAtPath(path);
+                importer.confirmEndpointHAnimOrder=true; importer.loopEndpointAnimations=true;
+                importer.SaveAndReimport();
+                var clip=AssetDatabase.LoadAllAssetsAtPath(path).OfType<AnimationClip>().Single();
+                Assert.AreEqual(path,AssetDatabase.GetAssetPath(clip));
+                Assert.AreEqual(2f,clip.length,0.001f);
+                var bindings=AnimationUtility.GetCurveBindings(clip);
+                Assert.AreEqual(14,bindings.Length);
+                var childX=bindings.Where(b=>b.propertyName=="m_LocalPosition.x")
+                    .Select(b=>AnimationUtility.GetEditorCurve(clip,b)).Single(c=>Mathf.Abs(c.Evaluate(2)+6)<0.001f);
+                Assert.AreEqual(-2,childX.Evaluate(0),0.001f);
+                Assert.IsTrue(AnimationUtility.GetAnimationClipSettings(clip).loopTime);
+                CollectionAssert.AreEqual(original,File.ReadAllBytes(path));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
+
+        [Test]
+        public void ExternalTextureIsReferencedNotDuplicated()
+        {
+            string folder="Assets/FpkSharedTextureSyntheticTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string provider=folder+"/provider.fpk",consumer=folder+"/consumer.fpk";
+            byte[] source=MakeFpk(("shared.txd",GameCubeDecoderTests.MakeTexture(false)));
+            byte[] model=MakeFpk(("model.dff",GameCubeDecoderTests.MakeModel(false,false)));
+            try
+            {
+                File.WriteAllBytes(provider,source);
+                AssetDatabase.ImportAsset(provider,ImportAssetOptions.ForceSynchronousImport);
+                var p=(FpkAssetImporter)AssetImporter.GetAtPath(provider);
+                p.authorized=true; p.mode=FpkImportMode.AllSupportedEntries;
+                p.SaveAndReimport();
+                File.WriteAllBytes(consumer,model);
+                AssetDatabase.ImportAsset(consumer,ImportAssetOptions.ForceSynchronousImport);
+                var c=(FpkAssetImporter)AssetImporter.GetAtPath(consumer);
+                c.authorized=true; c.mode=FpkImportMode.AllSupportedEntries;
+                c.externalTextureArchiveGuids=new[]{AssetDatabase.AssetPathToGUID(provider)};
+                c.SaveAndReimport();
+                var assets=AssetDatabase.LoadAllAssetsAtPath(consumer);
+                Assert.AreEqual(0,assets.OfType<Texture2D>().Count());
+                var texture=assets.OfType<Material>().Single().mainTexture;
+                Assert.IsNotNull(texture);
+                Assert.AreEqual(provider,AssetDatabase.GetAssetPath(texture));
+                CollectionAssert.AreEqual(source,File.ReadAllBytes(provider));
+                CollectionAssert.AreEqual(model,File.ReadAllBytes(consumer));
+                Assert.AreEqual(2,Directory.GetFiles(folder).Count(f=>!f.EndsWith(".meta",StringComparison.OrdinalIgnoreCase)));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
     }
 }
