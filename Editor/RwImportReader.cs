@@ -43,7 +43,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         internal float Float(int p, bool little, int end)
         {
             float v = BitConverter.ToSingle(BitConverter.GetBytes(U32(p, little, end)), 0);
-            if (float.IsNaN(v) || float.IsInfinity(v)) throw new InvalidDataException("Non-finite coordinate.");
+            if (float.IsNaN(v) || float.IsInfinity(v)) throw new InvalidDataException("Non-finite coordinate @0x" + p.ToString("X") + (little ? " (little-endian)." : " (big-endian)."));
             return v;
         }
         internal Vector3 Vec3(int p, bool little, int end) => new Vector3(Float(p, little, end), Float(p+4, little, end), Float(p+8, little, end));

@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.12 — direct 16-bit GameCube textures and read-only ANM link diagnostics.**
+**Version 0.1.0-preview.13 — recursive FPK batch diagnostics and evidence-based GX layout checks.**
 
 ## Install
 
@@ -22,6 +22,19 @@ https://github.com/MusafirEx/ZoidsFullmetalCrash2Unity.git#main
 4. Copy/save the full report, or read the first 40 file reports in the Unity Console using the MCP bridge.
 
 The scanner is read-only and does not modify or import the source files. It reports file size, bounded hex header, 32-bit words in both byte orders and signature hints in up to 1 MiB per file, with a limit of 250 files per selection. Hits are not proof of a format; a missing hit does not rule out a format. The folder scanner does not decode compressed data, but it now reads FPK manifests (up to 100 entries per archive in the report).
+
+## Batch FPK diagnostics
+
+1. Select one or more FPKs or folders in the Project window (for example, `Assets/chr`).
+2. Open **Tools → Zoids Full Metal Crash → Batch FPK Diagnostics**, or the matching Assets context menu.
+3. Leave **Validate DFF / TXD / ANM payloads (read-only)** enabled to check supported non-empty entries, including geometry-by-geometry layout validation. Disable it for a faster manifest/import-status inventory.
+4. Click **Scan current selection**. Copy or save the report, or inspect the `[ZFC Batch]` Console messages.
+
+The report distinguishes model-present, manifest-only, permission not confirmed, invalid selection, no non-empty supported entries, texture-only, import failure and unknown model-absent states. It reports current importer settings separately from the last generated main asset and its previous report. A TextAsset is not necessarily a decoder failure. Recursive scanning covers up to 512 FPKs (first 120 archive summaries in Console), with cancelable progress, 4,096 payload attempts and a 512 MiB cumulative input budget; each payload is limited to 64 MiB. Skipped entries and capped output are identified.
+
+DFF auditing lists declared/checked geometries, failures with geometry and payload offsets, skin-layout fallbacks and ambiguities resolved by evidence. TXD checks supported header format, palette and mip-byte budgets without creating pixels. ANM checks metadata only. This does not prove complete clump, rig, renderer, pixel or animation correctness. The source container and importer settings remain unchanged; no extracted files or generated model/texture assets are written by the scanner.
+
+When two GX corner interpretations independently produce the declared triangles, preview.13 compares their per-split raw corner counts and total against BinMesh. An exact, fully covered, non-conflicting multi-bone matrix-selector Skin palette can corroborate the extra selector. Conflicting or insufficient evidence retains the ambiguity error rather than guessing. Import failures now include the archive path, entry index/name and geometry context when available. Reimport selected affected files manually to apply the decoder change; the importer revision is intentionally unchanged.
 
 ## FPK archive inspector
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.13
+
+- Add recursive Batch FPK Diagnostics: separate last main-asset/import status from manifest and optional DFF/TXD/ANM checks, including per-geometry issue counts, source offsets, cancellation and bounded Console/report output. No source files, extracted payloads or generated assets are written by the scanner.
+- When both GX corner layouts validate, compare exact BinMesh split/total corner counts and validated multi-bone matrix-selector Skin palette evidence. Keep unresolved/conflicting interpretations as errors; preserve existing single-valid and equivalent-geometry behavior.
+- Report full archive path, payload index/name, geometry index and non-finite coordinate byte offset. Add synthetic ambiguous-stream, unique-evidence and bounded-audit tests. Independent fixture arithmetic checked; Unity compilation, Edit Mode tests and real-archive reimport remain unverified. Importer revision unchanged; manually reimport affected FPKs.
+
 ## 0.1.0-preview.12
 
 - Extend the generic GameCube texture decoder with direct non-paletted RGB565 and RGB5A3, 4×4 tiles, alpha preservation and full mip byte-budget validation. Existing indexed texture paths remain supported; output remains base mip and opaque Lit shading.

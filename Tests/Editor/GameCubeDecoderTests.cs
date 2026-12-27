@@ -112,11 +112,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             Array.Resize(ref source,source.Length-1);
             Assert.Throws<InvalidDataException>(()=>GameCubeTextureDecoder.Decode(source));
         }
-        internal static byte[] MakeModel(bool extra,bool wide,bool duplicateGeometry=false)
+        internal static byte[] MakeModel(bool extra,bool wide,bool duplicateGeometry=false,bool ambiguous=false,bool rigidEvidence=false)
         {
             // Original, synthetic unit triangle: one position array and one UV array.
             var corners=new System.Collections.Generic.List<byte>{0x98,0,3};
-            for(byte i=0;i<3;i++)
+            if(ambiguous) corners.AddRange(new byte[]{0,1,1,3,2,2,0,0,0});
+            else for(byte i=0;i<3;i++)
             {
                 if(extra) corners.Add(0);
                 for(int j=0;j<2;j++) { if(wide) corners.Add(0); corners.Add(i); }
@@ -126,11 +127,14 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             byte[] nativeHeader=Cat(new byte[8],BE(2),
                 BE(32),new byte[]{9,12,(byte)indexType,0},
                 BE(68),new byte[]{13,8,(byte)indexType,0},BE(0,32));
-            byte[] gxData=Cat(corners.ToArray(),BF(0,0,0,1,0,0,0,1,0),BF(0,0,1,0,0,1));
+            byte[] gxData=Cat(corners.ToArray(),BF(0,0,0,1,0,0,0,1,0),ambiguous?BF(0,0,1,0,0,1,0.5f,0.5f):BF(0,0,1,0,0,1));
             var material=Chunk(7,Chunk(1,LE(0,0xffffffff,0,1)),Chunk(6,Chunk(1,LE(0)),Chunk(2,S("test swatch")),Chunk(2,S("")),Chunk(3)),Chunk(3));
+            byte[] inverseBind=BF(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1);
+            byte[] skin=rigidEvidence?Chunk(0x116,Chunk(1,LE(6),new byte[]{2,2,1,0,0,1},
+                inverseBind,inverseBind,new byte[12])):Array.Empty<byte>();
             var geometry=Chunk(0x0f,Chunk(1,LE(0x01000000,1,3,1)),
                 Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
-                Chunk(3,Chunk(0x50e,LE(1,1,3,3,0)),Chunk(0x510,Chunk(1,LE(6,(uint)nativeHeader.Length,(uint)gxData.Length),nativeHeader,gxData))));
+                Chunk(3,Chunk(0x50e,LE(1,1,3,3,0)),Chunk(0x510,Chunk(1,LE(6,(uint)nativeHeader.Length,(uint)gxData.Length),nativeHeader,gxData)),skin));
             uint count=duplicateGeometry?2u:1u;
             var list=duplicateGeometry?Chunk(0x1a,Chunk(1,LE(count)),geometry,geometry):Chunk(0x1a,Chunk(1,LE(count)),geometry);
             var second=duplicateGeometry?Chunk(0x14,Chunk(1,LE(0,1,4,0)),Chunk(3)):new byte[0];
@@ -160,5 +164,77 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
             finally { UnityEngine.Object.DestroyImmediate(mesh); }
         }
+        [Test]
+        public void AmbiguousLayoutReportsEveryGeometryInsteadOfGuessing()
+        {
+            var data=MakeModel(false,false,duplicateGeometry:true,ambiguous:true);
+            var audit=GameCubeMeshDecoder.AuditGeometryLayouts(data);
+            Assert.AreEqual(2,audit.Checked);
+            Assert.AreEqual(0,audit.Valid);
+            Assert.AreEqual(2,audit.Failed);
+            Assert.That(audit.Issues[0],Does.Contain("Geometry 0"));
+            Assert.That(audit.Issues[1],Does.Contain("Geometry 1"));
+            Assert.That(audit.Issues[0],Does.Contain("BinMesh total=3"));
+            Assert.That(Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(data)).Message,
+                Does.Contain("Ambiguous GX corner layout"));
+            var bounded=GameCubeMeshDecoder.AuditGeometryLayouts(data,maximumGeometries:1);
+            Assert.AreEqual(1,bounded.Checked);
+            Assert.IsTrue(bounded.Truncated);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AmbiguousLayoutResolvedByValidatedRigidPalette(bool skinning)
+        {
+            var data=MakeModel(false,false,ambiguous:true,rigidEvidence:true);
+            var geometry=GameCubeMeshDecoder.Decode(data,skinning).Geometries.Single();
+            Assert.That(geometry.LayoutEvidence,Does.Contain("matrix-selector"));
+            CollectionAssert.AreEqual(new[]{1,2,0},geometry.SourcePositionIndices);
+            if(skinning)
+            {
+                Assert.IsNotNull(geometry.Skin);
+                Assert.AreEqual(1,geometry.Skin.SourceWeights[2].boneIndex0);
+            }
+            else Assert.IsNull(geometry.Skin);
+            var audit=GameCubeMeshDecoder.AuditGeometryLayouts(data);
+            Assert.AreEqual(1,audit.Valid);
+            Assert.AreEqual(1,audit.EvidenceResolved);
+        }
+
+        // Two independently valid streams, the same nondegenerate triangle count but
+        // different raw GX corner counts (6 with selector, 9 without selector).
+        static byte[] MakeBinMeshEvidenceModel(uint declaredCorners)
+        {
+            var corners=new byte[32];
+            new byte[]{0x98,0,6,0,0,2,1,0,2,0x90,0,3,1,1,1}.CopyTo(corners,0);
+            byte[] nativeHeader=Cat(new byte[8],BE(1),BE(32),new byte[]{9,12,2,0},BE(0,32));
+            byte[] gxData=Cat(corners,BF(0,0,0,1,0,0,0,1,0));
+            var material=Chunk(7,Chunk(1,LE(0,0xffffffff,0,0)),Chunk(3));
+            var geometry=Chunk(0x0f,Chunk(1,LE(0x01000000,3,3,1)),
+                Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
+                Chunk(3,Chunk(0x50e,LE(1,1,declaredCorners,declaredCorners,0)),
+                    Chunk(0x510,Chunk(1,LE(6,(uint)nativeHeader.Length,(uint)gxData.Length),nativeHeader,gxData))));
+            return Chunk(0x10,Chunk(1,LE(1,0,0)),
+                Chunk(0x0e,Chunk(1,LE(1),LF(1,0,0,0,1,0,0,0,1,2,3,4),LE(0xffffffff,0)),Chunk(3)),
+                Chunk(0x1a,Chunk(1,LE(1)),geometry),Chunk(0x14,Chunk(1,LE(0,0,4,0)),Chunk(3)),Chunk(3));
+        }
+
+        [TestCase(6u,"selector layout")]
+        [TestCase(9u,"no-selector layout")]
+        public void AmbiguousLayoutResolvedByUniqueBinMeshCornerCount(uint corners,string expected)
+        {
+            var data=MakeBinMeshEvidenceModel(corners);
+            var geometry=GameCubeMeshDecoder.Decode(data).Geometries.Single();
+            Assert.AreEqual("BinMesh split corner counts uniquely match "+expected,geometry.LayoutEvidence);
+            Assert.AreEqual(9,geometry.Indices[0].Count);
+        }
+
+        [Test]
+        public void UnmatchedBinMeshCountsDoNotResolveAmbiguity()
+        {
+            Assert.That(Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(MakeBinMeshEvidenceModel(7))).Message,
+                Does.Contain("Ambiguous GX corner layout"));
+        }
+
     }
 }

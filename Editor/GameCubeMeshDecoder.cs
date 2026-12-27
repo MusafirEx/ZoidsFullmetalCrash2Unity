@@ -25,6 +25,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             // Track every occurrence, including repeated positions across UV/normal seams.
             internal Dictionary<int,int> MatrixSelectors;
             internal bool ConflictingMatrixSelectors;
+            internal int[] SplitCornerCounts;
+            public string LayoutEvidence;
             public Mesh CreateMesh(bool mirrorX)
             {
                 var mesh=new Mesh { indexFormat=IndexFormat.UInt32 };
@@ -69,7 +71,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public readonly List<Atomic> Atomics=new List<Atomic>();
         }
         sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count; }
-        sealed class Split { public int Offset, Size, Material; }
+        sealed class Split { public int Offset, Size, Material; public uint DeclaredCorners; }
 
         public static Model Decode(byte[] data,bool decodeSkin=false)
         {
@@ -141,7 +143,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             foreach(var c in r.Children(gl))
                 if(c.Type==0x0F)
                 {
-                    var g=ReadGeometry(r,c,decodeSkin);
+                    var g=ReadGeometryWithContext(r,c,decodeSkin,model.Geometries.Count);
                     cornerTotal+=g.Positions.Count;
                     if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
                     if(g.Skin!=null)
@@ -166,6 +168,66 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
             if(model.Atomics.Count==0) throw new InvalidDataException("No supported atomics.");
             return model;
+        }
+
+        public sealed class GeometryAudit
+        {
+            public int Declared, Checked, Valid, Failed, SkinFallbacks, EvidenceResolved;
+            public bool Truncated;
+            public readonly List<string> Issues=new List<string>();
+        }
+
+        // Read-only diagnostic: validate every bounded geometry independently.
+        // Never creates Unity assets, never returns mesh data, and retains only issue summaries.
+        public static GeometryAudit AuditGeometryLayouts(byte[] data,bool checkSkin=true,int maximumGeometries=4096)
+        {
+            if(maximumGeometries<1||maximumGeometries>4096) throw new ArgumentOutOfRangeException(nameof(maximumGeometries));
+            var r=new RwImportReader(data);
+            var gl=r.First(r.Root(0x10),0x1A);
+            var gs=r.First(gl,1);
+            var audit=new GeometryAudit { Declared=r.Int(gs.Start,true,gs.End) };
+            if(audit.Declared>4096) throw new InvalidDataException("Geometry count limit exceeded.");
+            var chunks=r.Children(gl);
+            int count=0;
+            foreach(var c in chunks) if(c.Type==0x0F) count++;
+            if(count!=audit.Declared) throw new InvalidDataException("Geometry list count mismatch.");
+            foreach(var c in chunks)
+            {
+                if(c.Type!=0x0F) continue;
+                if(audit.Checked>=maximumGeometries) { audit.Truncated=true; break; }
+                int index=audit.Checked++;
+                try
+                {
+                    var geometry=ReadGeometryWithContext(r,c,checkSkin,index);
+                    audit.Valid++;
+                    if(!string.IsNullOrEmpty(geometry.LayoutEvidence)) audit.EvidenceResolved++;
+                    if(checkSkin&&geometry.HasSkin&&geometry.Skin==null)
+                    {
+                        audit.SkinFallbacks++;
+                        if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+" skin: "+geometry.SkinIssue);
+                    }
+                }
+                catch(InvalidDataException ex)
+                {
+                    audit.Failed++;
+                    if(audit.Issues.Count<80) audit.Issues.Add(ex.Message);
+                }
+                catch(OverflowException ex)
+                {
+                    audit.Failed++;
+                    if(audit.Issues.Count<80) audit.Issues.Add("Geometry "+index+" numeric overflow: "+ex.Message);
+                }
+            }
+            return audit;
+        }
+
+        static Geometry ReadGeometryWithContext(RwImportReader r,RwImportReader.Chunk c,bool decodeSkin,int index)
+        {
+            try { return ReadGeometry(r,c,decodeSkin); }
+            catch(InvalidDataException ex)
+            { throw new InvalidDataException("Geometry "+index+" @0x"+(c.Start-12).ToString("X")+": "+ex.Message,ex); }
+            catch(OverflowException ex)
+            { throw new InvalidDataException("Geometry "+index+" @0x"+(c.Start-12).ToString("X")+": numeric overflow.",ex); }
         }
 
         static MaterialInfo[] ReadMaterials(RwImportReader r,RwImportReader.Chunk geometry)
@@ -214,6 +276,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             foreach(var p in r.Children(ext)) if(p.Type==0x116) skins.Add(p);
             bool skin=skins.Count>0;
             int numSplits=r.Int(bin.Start+4,true,bin.End);
+            uint binTotal=r.U32(bin.Start+8,true,bin.End);
             if(numSplits<1||numSplits>4096) throw new InvalidDataException("Invalid split count.");
             r.Need(bin.Start+12,8*numSplits,bin.End);
             GameCubeNativeMetadata.Geometry(r.Data,native.Start,native.Size,numSplits);
@@ -236,7 +299,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var splits=new List<Split>();
             for(int i=0;i<numSplits;i++,pos+=8)
             {
-                var sp=new Split { Offset=r.Int(pos,false,body),Size=r.Int(pos+4,false,body),Material=r.Int(bin.Start+16+i*8,true,bin.End) };
+                var sp=new Split { Offset=r.Int(pos,false,body),Size=r.Int(pos+4,false,body),Material=r.Int(bin.Start+16+i*8,true,bin.End), DeclaredCorners=r.U32(bin.Start+12+i*8,true,bin.End) };
                 if(sp.Material>=mat.Length) throw new InvalidDataException("Invalid split material.");
                 splits.Add(sp);
             }
@@ -261,27 +324,65 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
                 if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
             }
-            Geometry decoded=null; string last=""; bool ambiguousSkinIndices=false, ambiguousSelectors=false;
-            // GX lists may carry an extra matrix selector per corner. Try both
-            // layouts against declared triangle count, reject conflicting parses.
-            for(int extra=0;extra<=1;extra++)
+            Geometry plain=null,selected=null; string plainFailure="",selectorFailure="";
+            try { plain=ReadLists(r,body,sections,splits,mat,posIndex,triangles,0,skin); }
+            catch(InvalidDataException e) { plainFailure=e.Message; }
+            try { selected=ReadLists(r,body,sections,splits,mat,posIndex,triangles,1,skin); }
+            catch(InvalidDataException e) { selectorFailure=e.Message; }
+
+            Geometry decoded=plain??selected;
+            bool ambiguousSkinIndices=false,ambiguousSelectors=false;
+            if(decoded==null)
+                throw new InvalidDataException("Unsupported GX display list: no-selector: "+plainFailure+
+                    " | selector: "+selectorFailure);
+            if(plain!=null&&selected!=null)
             {
-                Geometry candidate;
-                try { candidate=ReadLists(r,body,sections,splits,mat,posIndex,triangles,extra,skin,decodeSkin); }
-                catch(InvalidDataException e) { last=e.Message; continue; }
-                if(decoded!=null)
+                bool plainBin=MatchesBinMesh(plain,splits,binTotal);
+                bool selectedBin=MatchesBinMesh(selected,splits,binTotal);
+                bool matrixEvidence=false;
+                if(skins.Count==1&&!selected.ConflictingMatrixSelectors&&selected.MatrixSelectors!=null)
                 {
-                    if(!EqualGeometry(decoded,candidate,false)) throw new InvalidDataException("Ambiguous GX corner layout.");
-                    if(decodeSkin&&skin)
+                    try
                     {
-                        if(!EqualGeometry(decoded,candidate,true)) ambiguousSkinIndices=true;
-                        // If both corner layouts parse, the extra byte is not established.
-                        ambiguousSelectors=true;
+                        var candidate=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,
+                            selected.SourcePositionIndices,selected.MatrixSelectors);
+                        // Only the exact independently validated multi-bone matrix-only
+                        // layout establishes an extra selector. A one-bone skin or an
+                        // explicit array is not proof of this display-list format.
+                        matrixEvidence=candidate.Layout=="GX matrix-selector rigid palette";
                     }
+                    catch(InvalidDataException) { }
                 }
-                else decoded=candidate;
+
+                // A BinMesh-vs-skin conflict stays unresolved. Neither evidence source
+                // is allowed to silently override contradictory evidence from the other.
+                if(plainBin&&!selectedBin&&!matrixEvidence)
+                {
+                    decoded=plain;
+                    decoded.LayoutEvidence="BinMesh split corner counts uniquely match no-selector layout";
+                }
+                else if(selectedBin&&!plainBin)
+                {
+                    decoded=selected;
+                    decoded.LayoutEvidence="BinMesh split corner counts uniquely match selector layout";
+                }
+                else if(matrixEvidence&&plainBin==selectedBin)
+                {
+                    decoded=selected;
+                    decoded.LayoutEvidence="Validated multi-bone GX matrix-selector rigid palette";
+                }
+                else if(plainBin&&!selectedBin&&matrixEvidence)
+                    throw new InvalidDataException("Ambiguous GX corner layout: conflicting BinMesh and Skin evidence. "+
+                        CandidateSummary(plain,selected,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                else
+                {
+                    if(!EqualGeometry(plain,selected,false))
+                        throw new InvalidDataException("Ambiguous GX corner layout. "+
+                            CandidateSummary(plain,selected,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                    ambiguousSelectors=true;
+                    ambiguousSkinIndices=decodeSkin&&skin&&!EqualGeometry(plain,selected,true);
+                }
             }
-            if(decoded==null) throw new InvalidDataException("Unsupported GX display list: "+last);
             if(decodeSkin && skin)
             {
                 try
@@ -294,6 +395,33 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
             }
             return decoded;
+        }
+
+        static bool MatchesBinMesh(Geometry geometry,List<Split> splits,uint declaredTotal)
+        {
+            if(declaredTotal==0||geometry.SplitCornerCounts==null||geometry.SplitCornerCounts.Length!=splits.Count)
+                return false;
+            long sum=0;
+            for(int i=0;i<splits.Count;i++)
+            {
+                if(splits[i].DeclaredCorners!=(uint)geometry.SplitCornerCounts[i]) return false;
+                sum+=splits[i].DeclaredCorners;
+            }
+            return sum==declaredTotal;
+        }
+
+        static string CandidateSummary(Geometry plain,Geometry selector,List<Split> splits,uint total,
+            bool plainBin,bool selectorBin,bool skinEvidence)
+        {
+            int count=Math.Min(splits.Count,12);
+            var rows=new List<string>();
+            for(int i=0;i<count;i++)
+                rows.Add(i+":"+splits[i].DeclaredCorners+"/"+plain.SplitCornerCounts[i]+"/"+selector.SplitCornerCounts[i]);
+            return "BinMesh total="+total+", split corners declared/plain/selector=["+string.Join(", ",rows)+
+                (splits.Count>count?", ...":"")+"], BinMesh plain="+plainBin+", selector="+selectorBin+
+                ", skin palette evidence="+skinEvidence+", selector positions="+(selector.MatrixSelectors?.Count??0)+
+                ", selector conflicts="+selector.ConflictingMatrixSelectors+
+                ", expanded vertices plain/selector="+plain.Positions.Count+"/"+selector.Positions.Count+".";
         }
 
         static bool EqualGeometry(Geometry a,Geometry b,bool compareSourceIndices)
@@ -315,24 +443,27 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         }
 
         static Geometry ReadLists(RwImportReader r,int body,List<Section> sections,List<Split> splits,
-            MaterialInfo[] materials,int position,int expected,int extra,bool skin,bool decodeSkin)
+            MaterialInfo[] materials,int position,int expected,int extra,bool skin)
         {
             var g=new Geometry { Materials=materials,Indices=new List<int>[materials.Length],HasSkin=skin };
             for(int i=0;i<g.Indices.Length;i++) g.Indices[i]=new List<int>();
-            if(extra==1&&skin&&decodeSkin) g.MatrixSelectors=new Dictionary<int,int>();
+            if(extra==1&&skin) g.MatrixSelectors=new Dictionary<int,int>();
+            g.SplitCornerCounts=new int[splits.Count];
             var lookup=new Dictionary<string,int>();
             int triangleCount=0, cornerBudget=0;
-            foreach(var split in splits)
+            for(int splitIndex=0;splitIndex<splits.Count;splitIndex++)
             {
+                var split=splits[splitIndex];
                 int p=body+split.Offset, end=p+split.Size;
                 while(p<end)
                 {
                     int op=r.Data[p++];
                     if(op==0) continue;
-                    if(op!=0x98 && op!=0x90 && op!=0xA0) throw new InvalidDataException("Unsupported GX primitive 0x"+op.ToString("X"));
+                    if(op!=0x98 && op!=0x90 && op!=0xA0) throw new InvalidDataException("Unsupported GX primitive 0x"+op.ToString("X")+" in split "+splitIndex+" @0x"+(p-1).ToString("X"));
                     int count=r.U16(p,end); p+=2;
                     if(count<3 || (op==0x90 && count%3!=0) || (cornerBudget+=count)>1500000)
                         throw new InvalidDataException("Invalid GX corner count.");
+                    g.SplitCornerCounts[splitIndex]+=count;
                     var ids=new int[count]; var positions=new int[count];
                     for(int i=0;i<count;i++)
                     {
@@ -344,7 +475,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         {
                             var a=sections[j]; r.Need(p,a.IndexBytes,end);
                             int v=a.IndexBytes==1?r.Data[p]:r.U16(p,end); p+=a.IndexBytes;
-                            if(v>=a.Count) throw new InvalidDataException("GX attribute index out of bounds.");
+                            if(v>=a.Count) throw new InvalidDataException("GX attribute index out of bounds: split "+splitIndex+", attribute 0x"+a.Kind.ToString("X")+", index "+v+", limit "+a.Count+".");
                             values[j]=v;
                         }
                         positions[i]=values[position];

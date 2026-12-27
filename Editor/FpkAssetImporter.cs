@@ -137,6 +137,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         static int SumAssetCount(Stage stage, Type type) => stage.Objects.Count(x => type.IsInstanceOfType(x.Value));
 
+        static T DecodeEntry<T>(FpkArchive archive, int index, Func<T> decode)
+        {
+            try { return decode(); }
+            catch (Exception ex) when (ex is InvalidDataException || ex is EndOfStreamException || ex is OverflowException)
+            {
+                throw new InvalidDataException("Entry [" + index + "] " + archive.Entries[index].Name + ": " + ex.Message, ex);
+            }
+        }
+
         void Build(Stream stream, FpkArchive archive, List<int> dff, List<int> txd, Stage stage,
             StringBuilder report, string rootName)
         {
@@ -156,10 +165,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var skinNotes = stage.SkinDiagnostics;
             var successNotes = new List<string>();
             var alternativeNotes = new List<string>();
+            var layoutNotes = new List<string>();
+            int resolvedLayouts = 0;
             var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (int entry in txd)
             {
-                var images = GameCubeTextureDecoder.Decode(FpkArchive.ReadEntry(stream, entry));
+                var images = DecodeEntry(archive, entry, () => GameCubeTextureDecoder.Decode(FpkArchive.ReadEntry(stream, entry)));
                 var dictionary = new Dictionary<string, TextureRef>(StringComparer.OrdinalIgnoreCase);
                 dictionaries.Add(entry, dictionary);
                 for (int i = 0; i < images.Count; i++)
@@ -179,7 +190,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var shared = new Dictionary<string, Material>(StringComparer.Ordinal);
             foreach (int entry in dff)
             {
-                var model = GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning);
+                var model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning));
                 GameCubeAssetUtilities.ApplyUnitScale(model, modelScale);
                 hierarchyObjects += model.Frames.Count + model.Atomics.Count + 1;
                 if (hierarchyObjects > 16384) throw new InvalidDataException("Archive hierarchy object budget exceeded.");
@@ -211,6 +222,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 {
                     var geometry = model.Geometries[i];
                     skin |= geometry.HasSkin;
+                    if (!string.IsNullOrEmpty(geometry.LayoutEvidence))
+                    {
+                        resolvedLayouts++;
+                        if (layoutNotes.Count < 40) layoutNotes.Add("DFF " + entry + ", geometry " + i + ": " + geometry.LayoutEvidence);
+                    }
                     vertices += geometry.Positions.Count;
                     if (vertices > 2000000) throw new InvalidDataException("Archive geometry vertex budget exceeded.");
                     meshes[i] = geometry.CreateMesh(mirrorX);
@@ -278,6 +294,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .Append(" (").Append(materialSlotCount).AppendLine(" slots).")
                 .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.")
                 .Append("Model scale: ").AppendLine(modelScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            report.AppendLine("GX layout ambiguities resolved by evidence: " + resolvedLayouts);
+            foreach (var note in layoutNotes) report.AppendLine(note);
+            if (resolvedLayouts > layoutNotes.Count) report.AppendLine("Additional layout results omitted.");
             if (experimentalSkinning)
             {
                 report.Append("Skinned atomics: ").Append(stage.SkinnedAtomics)
@@ -327,7 +346,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 // Keep a readable manifest instead of breaking import for an unsupported native archive.
                 // In manifest-only mode, keep diagnostics in the asset rather than spamming Console.
                 if (mode != FpkImportMode.ManifestOnly && authorized)
-                    ctx.LogImportWarning("[RW FPK] " + name + ": " + ex.Message);
+                    ctx.LogImportWarning("[RW FPK] " + ctx.assetPath + ": " + ex.Message);
             }
             var manifest = new TextAsset(report.ToString()) { name = name + "_ImportReport" };
             ctx.AddObjectToAsset("report", manifest);
