@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.10
+
+- Default new FPK importers to All Supported Entries; Manifest Only and Selected Entries remain available. Preserve existing serialized settings and explicit permission gating.
+- Add a project-local Preset creation shortcut to remember confirmed permission and selected import options. Register it via Unity's Set as Default, and scope or remove it using Preset Manager.
+- No shader, texture, mesh, skin decoder or FPK container logic changes. Unity compilation and preset workflow still require verification.
+
 ## 0.1.0-preview.9
 
 - Retain the extra GX matrix selector per source position when the corner format is unambiguous. Decode an exact matrix-table-only one-influence Skin payload using validated selectors and the declared used-bone palette; preserve UV/normal seams without guessing weights.

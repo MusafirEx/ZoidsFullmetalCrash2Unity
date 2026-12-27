@@ -49,7 +49,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
                 var importer=AssetImporter.GetAtPath(path) as FpkAssetImporter;
                 Assert.IsNotNull(importer);
+                // A project preset may authorize new files; explicitly test the read-only path.
+                importer.authorized=false;
+                importer.SaveAndReimport();
                 Assert.IsInstanceOf<TextAsset>(AssetDatabase.LoadMainAssetAtPath(path));
+                importer=AssetImporter.GetAtPath(path) as FpkAssetImporter;
                 importer.mode=FpkImportMode.SelectedEntries;
                 importer.authorized=true;
                 importer.shareIdenticalMaterials=share;
@@ -113,6 +117,38 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 StringAssert.Contains("Skinned atomics: 1",report.text);
                 CollectionAssert.AreEqual(original,File.ReadAllBytes(path));
                 Assert.AreEqual(1,Directory.GetFiles(folder).Count(f=>!f.EndsWith(".meta",StringComparison.OrdinalIgnoreCase)));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
+
+        [Test]
+        public void AllSupportedModeImportsBothModelsOnlyAfterPermission()
+        {
+            string folder="Assets/FpkAllSyntheticTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string path=folder+"/all.fpk";
+            byte[] original=MakeFpk(("one.dff",GameCubeDecoderTests.MakeModel(false,false,true)),
+                ("two.dff",GameCubeDecoderTests.MakeModel(false,false,true)));
+            try
+            {
+                File.WriteAllBytes(path,original);
+                AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
+                var importer=AssetImporter.GetAtPath(path) as FpkAssetImporter;
+                Assert.IsNotNull(importer);
+                // Explicit settings keep the test independent of a consuming project's Presets.
+                importer.mode=FpkImportMode.AllSupportedEntries;
+                importer.authorized=false;
+                importer.experimentalSkinning=false;
+                importer.SaveAndReimport();
+                Assert.IsInstanceOf<TextAsset>(AssetDatabase.LoadMainAssetAtPath(path));
+                importer=AssetImporter.GetAtPath(path) as FpkAssetImporter;
+                importer.authorized=true;
+                importer.SaveAndReimport();
+                var root=AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Assert.IsNotNull(root);
+                Assert.AreEqual(2,root.transform.childCount);
+                Assert.AreEqual(4,root.GetComponentsInChildren<MeshRenderer>(true).Length);
+                CollectionAssert.AreEqual(original,File.ReadAllBytes(path));
             }
             finally { AssetDatabase.DeleteAsset(folder); }
         }

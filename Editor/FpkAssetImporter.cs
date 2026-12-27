@@ -16,7 +16,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
     [ScriptedImporter(4, "fpk")]
     public sealed class FpkAssetImporter : ScriptedImporter
     {
-        public FpkImportMode mode = FpkImportMode.ManifestOnly;
+        public FpkImportMode mode = FpkImportMode.AllSupportedEntries;
+        // Permission must be explicitly confirmed per asset or via a project-owned Preset.
         public bool authorized;
         [Tooltip("-2: automatic only if there is exactly one candidate; -1: none; otherwise an archive entry index.")]
         public int dffEntry = -2;

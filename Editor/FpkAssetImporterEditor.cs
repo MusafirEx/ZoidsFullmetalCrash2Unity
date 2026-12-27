@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.AssetImporters;
+using UnityEditor.Presets;
 using UnityEngine;
 
 namespace MusafirEx.ZoidsFullmetalCrash2Unity
@@ -54,6 +55,30 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             property.intValue = EditorGUILayout.IntPopup(label, property.intValue, names.ToArray(), values.ToArray());
         }
 
+        // Use Unity's own Preset Manager rather than silently authorizing all future imports.
+        // The user chooses whether (and for which project/folders) to register the preset.
+        void CreateProjectPreset()
+        {
+            var importer=(FpkAssetImporter)target;
+            if(!importer.authorized || importer.mode!=FpkImportMode.AllSupportedEntries) return;
+            string path=EditorUtility.SaveFilePanelInProject("Save FPK import defaults", "FpkImportDefaults",
+                "preset", "Save a preset of the current settings. Use only for files you are authorized to import.");
+            if(string.IsNullOrEmpty(path)) return;
+            if(File.Exists(path)||AssetDatabase.LoadMainAssetAtPath(path)!=null)
+            {
+                EditorUtility.DisplayDialog("Preset already exists","Choose a new filename, or update your existing preset using Unity's Preset Manager.","OK");
+                return;
+            }
+            var preset=new Preset(importer);
+            AssetDatabase.CreateAsset(preset,path);
+            AssetDatabase.SaveAssets();
+            Selection.activeObject=preset;
+            EditorGUIUtility.PingObject(preset);
+            EditorUtility.DisplayDialog("FPK preset saved",
+                "Select Set as Default in the preset Inspector to use these settings for new FPK files in this project. You can restrict the preset in Project Settings > Preset Manager. Import only files you have permission to use.","OK");
+            GUIUtility.ExitGUI();
+        }
+
         public override void OnInspectorGUI()
         {
             LoadManifest();
@@ -86,6 +111,13 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             }
             serializedObject.ApplyModifiedProperties();
             ApplyRevertGUI();
+            var current=(FpkAssetImporter)target;
+            if(current.mode==FpkImportMode.AllSupportedEntries&&current.authorized)
+            {
+                EditorGUILayout.Space();
+                if(GUILayout.Button("Create Project Default Preset...")) CreateProjectPreset();
+                EditorGUILayout.HelpBox("After saving the preset, choose Set as Default. The project preset can remember confirmed permission and other import settings for new authorized FPK files. Existing .meta settings are preserved.",MessageType.Info);
+            }
         }
     }
 }

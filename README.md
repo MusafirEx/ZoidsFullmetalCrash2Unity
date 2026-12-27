@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.9 — experimental GX matrix-selector rigid palette validation.**
+**Version 0.1.0-preview.10 — all-supported-entry default and reusable project import presets.**
 
 ## Install
 
@@ -44,7 +44,7 @@ The walker reads little-endian chunk headers, verifies root and parent bounds, c
 
 For original or otherwise authorized local assets. Select an `.fpk` file directly in Unity's Project window. The FPK ScriptedImporter exposes these Inspector settings:
 
-1. **Import Mode** defaults to **Manifest Only** so installing the package does not decode every archive automatically. Choose **Selected Entries** for one explicitly selected DFF and/or TXD (automatic only if a single non-empty candidate exists), or **All Supported Entries** for all non-empty DFF/TXD entries within safety limits.
+1. **Import Mode** defaults to **All Supported Entries** for new FPK imports. Choose **Selected Entries** for one explicitly selected DFF and/or TXD (automatic only if a single non-empty candidate exists), or **Manifest Only** for a read-only manifest. An explicit permission confirmation is still required before contents are decoded.
 2. Confirm permission to import/use these assets. Set **Mirror X** as desired (default on). **Share Identical Materials** defaults on. **Experimental Skinning** defaults off, preserving the previous static workflow.
 3. Press **Apply**. Expand the FPK asset using the Project window foldout. Models (main GameObject when present), Mesh, Material, Texture2D, and an import-report TextAsset are registered under the same source asset path. A texture-only or manifest-only import uses the report as its main asset. The archive bytes are not modified; Unity stores imported objects in its normal Library artifact cache and importer settings in the FPK's `.meta` file. No separate `RW_*` folder or extracted source files are created.
 
@@ -52,7 +52,11 @@ The material-sharing key is the supported rendered color (RGBA), resolved textur
 
 Multiple dictionaries prefer an exact model/dictionary path stem match; otherwise a unique texture name may be used. Ambiguous names are reported rather than picked arbitrarily. All-mode imports are bounded to 128 entries, 128 MiB unpacked input, 16M pixels, 2M output vertices and additional hierarchy/material budgets. Unsupported or malformed selected contents produce an import report without partial assets. ANM and other formats remain diagnostic only.
 
-The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing and optional strict skinning rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing FPKs may reimport in manifest-only mode upon installing this version. No game assets are bundled.
+The old manual import window is now **standalone DFF/TXD only**: it organizes optional exported assets into Meshes/Materials/Textures subfolders and uses the same material sharing and optional strict skinning rule. Previously generated `RW_*` folders remain unchanged; do not delete them until all scene/prefab references have been migrated. Existing serialized FPK importer settings are preserved; new unconfirmed FPKs remain manifest-only until permission is confirmed. No game assets are bundled.
+
+## Project default import settings (preview.10)
+
+For a project containing files you are authorized to use, configure one FPK with **All Supported Entries**, confirm permission, and select optional settings (e.g. Experimental Skinning). Apply the settings. Click **Create Project Default Preset...**, save a project-local `.preset` asset and choose **Set as Default** in its Inspector. Unity applies the preset to newly imported matching FPK files. Use Edit > Project Settings > Preset Manager to scope or remove the preset. Existing FPKs keep their serialized .meta settings; apply the preset explicitly to existing assets if needed. A fresh package installation does not assume permission to import third-party files. The preset is settings only, not an extracted or duplicate asset folder.
 
 ## Experimental GameCube RenderWare decoder
 
