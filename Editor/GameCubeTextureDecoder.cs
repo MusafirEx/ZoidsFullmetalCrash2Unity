@@ -54,10 +54,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 GameCubeNativeMetadata.Texture(data,p,s.Size,s.Stamp);
                 int w=r.U16(p+92,s.End), h=r.U16(p+94,s.End);
                 int levels=data[p+97], fmt=data[p+98], paletteType=unchecked((sbyte)data[p+99]);
-                if (fmt != 8 && fmt != 9) throw new InvalidDataException("Only GameCube C4 and C8 textures are supported.");
+                bool indexed=fmt==8||fmt==9, direct=fmt==4||fmt==5;
+                if(!indexed&&!direct)
+                    throw new InvalidDataException("Only GameCube C4, C8, RGB565 and RGB5A3 textures are supported.");
+                if(direct&&(data[p+96]!=16||paletteType!=-1))
+                    throw new InvalidDataException("Direct 16-bit GameCube texture has inconsistent depth or palette fields.");
                 totalPixels += (long)w*h;
                 if (w>4096 || h>4096 || totalPixels>16777216) throw new InvalidDataException("Texture decode pixel limit exceeded.");
-                int entries=fmt==8?16:256, bw=8,bh=fmt==8?8:4;
+                int entries=fmt==8?16:fmt==9?256:0;
+                int bw=indexed?8:4,bh=fmt==8?8:4;
                 var palette=new Color32[entries];
                 for(int i=0;i<entries;i++) palette[i]=PaletteColor(r.U16(p+104+2*i,s.End),paletteType);
                 int sizeAt=p+104+entries*2, payload=sizeAt+4, bytes=r.Int(sizeAt,false,s.End);
@@ -78,8 +83,21 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             for(int dx=0;dx<bw;dx++)
                             {
                                 int i=dy*bw+dx;
-                                int index=fmt==9?data[t+i]:((data[t+i/2]>>((i%2==0)?4:0))&15);
-                                if(x+dx<w && y+dy<h) colors[(h-1-y-dy)*w+x+dx]=palette[index];
+                                if(x+dx>=w||y+dy>=h) continue;
+                                Color32 color;
+                                if(direct)
+                                {
+                                    // Each 4×4 tile contains 16 big-endian color words.
+                                    // RGB565/RGB5A3 use the same color encodings as their TLUT counterparts.
+                                    int value=(data[t+2*i]<<8)|data[t+2*i+1];
+                                    color=PaletteColor(value,fmt==4?1:2);
+                                }
+                                else
+                                {
+                                    int index=fmt==9?data[t+i]:((data[t+i/2]>>((i%2==0)?4:0))&15);
+                                    color=palette[index];
+                                }
+                                colors[(h-1-y-dy)*w+x+dx]=color;
                             }
                         t+=32;
                     }

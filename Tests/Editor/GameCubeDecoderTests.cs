@@ -64,6 +64,47 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             Assert.AreEqual(255,image.Pixels[29].g);
         }
 
+        // Original synthetic 5x5 swatch uses four partial 4x4 tiles and one lower mip.
+        static byte[] MakeDirectTexture(bool alpha,bool badBudget=false,bool badHeader=false)
+        {
+            var header=new byte[104];
+            header[3]=6;
+            Encoding.ASCII.GetBytes("direct test swatch").CopyTo(header,24);
+            header[93]=5; header[95]=5;
+            header[96]=(byte)(badHeader?8:16);
+            header[97]=2; header[98]=(byte)(alpha?5:4); header[99]=255;
+            header[103]=(byte)(alpha?1:0);
+            var pixels=new byte[160];
+            ushort[] values=alpha?new ushort[]{0xfc00,0x83e0,0x3f0f,0x801f}:
+                new ushort[]{0xf800,0x07e0,0xffff,0x001f};
+            for(int t=0;t<4;t++) { pixels[t*32]=(byte)(values[t]>>8); pixels[t*32+1]=(byte)values[t]; }
+            for(int i=128;i<160;i++) pixels[i]=255;
+            return Chunk(0x16,Chunk(1,LE(0x00030001)),
+                Chunk(0x15,Chunk(1,header,BE(badBudget?128u:160u),pixels),Chunk(3)),Chunk(3));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void Direct16BitTextureDecodesPartialTilesAndKeepsAlpha(bool alpha)
+        {
+            var image=GameCubeTextureDecoder.Decode(MakeDirectTexture(alpha)).Single();
+            Assert.AreEqual(5,image.Width);
+            Assert.AreEqual(5,image.Height);
+            Assert.AreEqual(25,image.Pixels.Length);
+            Assert.AreEqual(alpha,image.HasAlpha);
+            Assert.AreEqual(new Color32(255,0,0,255),image.Pixels[20]);
+            Assert.AreEqual(new Color32(0,255,0,255),image.Pixels[24]);
+            Assert.AreEqual(alpha?new Color32(255,0,255,109):new Color32(255,255,255,255),image.Pixels[0]);
+            Assert.AreEqual(new Color32(0,0,255,255),image.Pixels[4]);
+        }
+
+        [Test]
+        public void DirectTextureRejectsIncorrectMipBudgetAndDepth()
+        {
+            Assert.Throws<InvalidDataException>(()=>GameCubeTextureDecoder.Decode(MakeDirectTexture(true,badBudget:true)));
+            Assert.Throws<InvalidDataException>(()=>GameCubeTextureDecoder.Decode(MakeDirectTexture(false,badHeader:true)));
+        }
+
         [Test]
         public void RejectsTruncatedDictionary()
         {

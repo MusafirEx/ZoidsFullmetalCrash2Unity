@@ -2,7 +2,7 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.11 — four-tab FPK Inspector, imported inventories, uniform model scale and read-only ANM inspection.**
+**Version 0.1.0-preview.12 — direct 16-bit GameCube textures and read-only ANM link diagnostics.**
 
 ## Install
 
@@ -66,6 +66,12 @@ The inventories show the last applied artifact, not unsaved Inspector settings. 
 
 Scale Factor is a finite positive uniform source-unit conversion (0.000001 through 1000000). It scales position vectors and the translation columns of frame and inverse bind matrices together before native skin validation; normals, rotations, local scales, weights and UVs remain unchanged. Default 1 bypasses conversion. It does not change the independent standalone DFF/TXD importer. Existing FPK settings are retained and the importer revision is unchanged to avoid a project-wide automatic reimport. Apply or explicitly reimport to refresh an existing artifact.
 
+## Direct 16-bit textures and ANM metadata audit (preview.12)
+
+The native texture reader now supports direct GX format 4 (RGB565) and 5 (RGB5A3) with 4×4 tiles, big-endian 16-bit words, no palette and 32 bytes per tile. The full mip byte budget is checked; the importer still creates only the base mip as RGBA32 and uses opaque Lit materials. Alpha is retained in pixels. C4/C8 remain supported without change. Reimport the affected FPK explicitly; the importer revision is unchanged to avoid reimporting the whole project.
+
+For version 0x100 / type 1 ANM with an exact 36-byte record budget, Inspect reports aggregate candidate time-first record consistency: timestamp counts, near-unit quaternion count, finite translations and previous-link graph validation as record indices or byte offsets. If links form a permutation, cycle counts and time-order diagnostics are reported. Cycles are only candidate tracks, not verified DFF/HAnim bone bindings. The scan is bounded to 250000 records and does not output keyframe values, create an AnimationClip or play animation. A locally supplied metadata report showed 78 records and 39 HAnim joints (two records per joint if every joint is represented), but the actual link structure and order are still unverified. Independent synthetic fixtures cover direct texture tiles, alpha, mip bounds and both link representations.
+
 ## Project default import settings (preview.10)
 
 For a project containing files you are authorized to use, configure one FPK with **All Supported Entries**, confirm permission, and select optional settings (e.g. Experimental Skinning). Apply the settings. Click **Create Project Default Preset...**, save a project-local `.preset` asset and choose **Set as Default** in its Inspector. Unity applies the preset to newly imported matching FPK files. Use Edit > Project Settings > Preset Manager to scope or remove the preset. Existing FPKs keep their serialized .meta settings; apply the preset explicitly to existing assets if needed. A fresh package installation does not assume permission to import third-party files. The preset is settings only, not an extracted or duplicate asset folder.
@@ -74,7 +80,7 @@ For a project containing files you are authorized to use, configure one FPK with
 
 For original or otherwise authorized local assets. The same decoder is used by both import workflows.
 - The importer parses native float position, normal, UV/UV2 and color attributes with separate 8- or 16-bit indices, GX triangle lists/strips/fans and BinMesh material slots. It tries optional one-byte corner selectors and rejects ambiguous layouts or mismatched triangle counts. Frame hierarchy and representable local TRS are preserved. Unsupported platforms, attribute layouts and malformed bounds fail explicitly.
-- Texture support: GameCube C4/C8 with RGB565 or RGB5A3 palettes, tiled edge cropping, base mip decoded to RGBA32. Material texture names match case-insensitively. Alpha is preserved in texture pixels, but materials use opaque Lit shading; original blending, filtering, mipmaps and material effects are not reproduced.
+- Texture support: GameCube C4/C8 with RGB565 or RGB5A3 palettes, plus non-paletted RGB565 and RGB5A3 with 16-bit depth and palette type -1. Tiled edge cropping, base mip decoded to RGBA32. Material texture names match case-insensitively. Alpha is preserved in texture pixels, but materials use opaque Lit shading; original blending, filtering, mipmaps and material effects are not reproduced.
 - **Experimental Skinning (optional):** decodes the bounded GameCube native Skin layout with one rigid influence or up to four 1/128-quantized influences, inverse bind matrices and HAnim frame ID-to-node-index mapping. Source-position indices are retained across UV/normal seams so split Unity vertices inherit the same original weight. A skinned renderer is created only if a unique complete HAnim hierarchy and used inverse-bind matrices agree with the imported atomic, model-root or HAnim-root rest coordinate space (including optional X reflection). Unsupported or ambiguous Skin/HAnim layouts remain static, with a reason in the report. No missing bindposes or weights are invented. The experimental renderer uses four-bone quality and Update When Offscreen to avoid relying on unverified animation bounds. ANM playback, animation curves, original material effects and animated bounds are not implemented. Only synthetic inputs were created for this release; no proprietary assets are supplied.
 - Synthetic unit triangle and colored swatch tests cover corner index widths, optional selectors, handedness, texture palette alpha, C4 edge cropping and invalid chunk rejection. Preview.6 adds synthetic FPK importer integration tests for actual same-path sub-assets, optional material deduplication, unchanged archive bytes, stable local identifiers on reimport and no output folder. Preview.7 additionally adds original synthetic two-bone fixtures for rigid and blended weights, HAnim index ordering, UV seams, invalid weight fallback, mirrored/clump-relative bindposes, baked vertex displacement, and FPK sub-asset rig integration. These Unity integration tests and compilation remain pending.
 
@@ -108,6 +114,8 @@ Select an authorized FPK already configured for DFF import, enable **Experimenta
 
 - https://github.com/Parik27/DragonFF/blob/master/gtaLib/native_gc.py (public description/implementation of GameCube native layout; no assets or source copied into this package)
 - https://formats.kaitai.io/renderware_binary_stream/ (chunk IDs)
+- https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/VideoCommon/TextureDecoder_Common.cpp (generic GX color/tile format reference)
+- https://github.com/aap/librw/blob/master/src/hanim.cpp (public HAnim stream reference; audit only, independently implemented)
 
 
 - https://github.com/aap/rwtools/blob/master/include/renderware.h (RenderWare IDs)

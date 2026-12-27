@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.12
+
+- Extend the generic GameCube texture decoder with direct non-paletted RGB565 and RGB5A3, 4×4 tiles, alpha preservation and full mip byte-budget validation. Existing indexed texture paths remain supported; output remains base mip and opaque Lit shading.
+- Add aggregate, read-only ANM candidate record/link diagnostics for exact version 0x100 type-1 36-byte records. Check times, quaternion norms, finite translations and cycle topology for index/offset interpretations; no bone mapping, keyframe export or clip generation.
+- Add independent synthetic texture and link-graph fixtures. Independent arithmetic checks passed; Unity compilation, Edit Mode tests and actual FPK reimport remain unverified. Reimport affected assets manually; importer revision unchanged.
+
 ## 0.1.0-preview.11
 
 - Reorganize the FPK Inspector into Model, Rig, Animation and Materials tabs, preserving global permission, import mode, Apply/Revert and project presets.

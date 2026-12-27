@@ -179,10 +179,115 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             float duration = BitConverter.ToSingle(BitConverter.GetBytes(LE(data, p + 16)), 0);
             if (float.IsNaN(duration) || float.IsInfinity(duration) || duration < 0)
                 throw new InvalidDataException("Invalid animation duration.");
-            return "Animation: version=0x" + version.ToString("X") + ", type=" + type +
+            bool exact=20L+36L*frames==size;
+            string summary="Animation: version=0x" + version.ToString("X") + ", type=" + type +
                 ", keyframes=" + frames + ", flags=0x" + flags.ToString("X") +
                 ", duration=" + duration.ToString("R", CultureInfo.InvariantCulture) + " s" +
-                (type == 1 ? ", 36-byte keyframe budget matches=" + (20L + 36L * frames == size) : ", keyframe layout unverified");
+                (type == 1 ? ", 36-byte keyframe budget matches=" + exact : ", keyframe layout unverified");
+            if(version==0x100&&type==1&&exact)
+            {
+                if(frames==0||frames>250000)
+                    return summary+" | candidate record audit skipped (empty or above 250000 records).";
+                return summary+" | "+AuditTypeOneRecords(data,p+20,(int)frames,duration);
+            }
+            return summary;
+        }
+
+        static bool Finite(float value) => !float.IsNaN(value)&&!float.IsInfinity(value);
+
+        static float FloatLE(byte[] data,int p) => BitConverter.IsLittleEndian?
+            BitConverter.ToSingle(data,p):BitConverter.ToSingle(BitConverter.GetBytes(LE(data,p)),0);
+
+        // Candidate standard HAnim type-1 stream: time, quaternion, translation, previous link.
+        // Inspect aggregate consistency only. Do not assume that a graph maps to DFF bone order.
+        static string AuditTypeOneRecords(byte[] data,int start,int count,float duration)
+        {
+            var times=new float[count];
+            var links=new uint[count];
+            double tolerance=0.0001*Math.Max(1.0,duration);
+            int timeValid=0,atZero=0,atEnd=0,unitQuat=0,finiteTranslations=0;
+            for(int i=0;i<count;i++)
+            {
+                int p=start+i*36;
+                float time=times[i]=FloatLE(data,p);
+                if(Finite(time)&&time>=-tolerance&&time<=duration+tolerance)
+                {
+                    timeValid++;
+                    if(Math.Abs(time)<=tolerance) atZero++;
+                    if(Math.Abs((double)time-duration)<=tolerance) atEnd++;
+                }
+                double qNorm=0;
+                bool qFinite=true;
+                for(int j=0;j<4;j++)
+                {
+                    float q=FloatLE(data,p+4+4*j);
+                    qFinite&=Finite(q);
+                    qNorm+=(double)q*q;
+                }
+                if(qFinite&&Math.Abs(qNorm-1.0)<=0.02) unitQuat++;
+                if(Finite(FloatLE(data,p+20))&&Finite(FloatLE(data,p+24))&&Finite(FloatLE(data,p+28)))
+                    finiteTranslations++;
+                links[i]=LE(data,p+32);
+            }
+            string header="candidate time-first records: time in duration="+timeValid+"/"+count+
+                ", at zero="+atZero+", at end="+atEnd+", near-unit quaternions="+unitQuat+"/"+count+
+                ", finite translations="+finiteTranslations+"/"+count;
+            return header+" | "+AuditPreviousLinks(times,links,false,timeValid==count,tolerance)+
+                " | "+AuditPreviousLinks(times,links,true,timeValid==count,tolerance)+
+                " | Cycle counts are track candidates, not verified bone bindings.";
+        }
+
+        static string AuditPreviousLinks(float[] times,uint[] raw,bool byteOffsets,bool validTimes,double tolerance)
+        {
+            int count=raw.Length,inRange=0,unique=0;
+            var previous=new int[count];
+            var targetSeen=new bool[count];
+            for(int i=0;i<count;i++)
+            {
+                uint value=raw[i];
+                if(byteOffsets)
+                {
+                    if(value%36!=0) continue;
+                    value/=36;
+                }
+                if(value>=(uint)count) continue;
+                previous[i]=(int)value;
+                inRange++;
+                if(!targetSeen[(int)value]) { targetSeen[(int)value]=true; unique++; }
+            }
+            string summary=(byteOffsets?"36-byte offsets":"record indices")+": links in range="+inRange+"/"+count+
+                ", unique predecessor targets="+unique;
+            if(inRange!=count||unique!=count)
+                return summary+", not a one-to-one link graph";
+
+            var visited=new bool[count];
+            int cycles=0,minKeys=count,maxKeys=0,nonchronological=0;
+            for(int i=0;i<count;i++)
+            {
+                if(visited[i]) continue;
+                int node=i,keys=0,wraps=0;
+                float minTime=float.PositiveInfinity,maxTime=float.NegativeInfinity;
+                do
+                {
+                    visited[node]=true;
+                    keys++;
+                    int prior=previous[node];
+                    if(validTimes)
+                    {
+                        minTime=Math.Min(minTime,times[node]);
+                        maxTime=Math.Max(maxTime,times[node]);
+                        if(times[prior]>times[node]+tolerance) wraps++;
+                    }
+                    node=prior;
+                }
+                while(!visited[node]);
+                cycles++;
+                minKeys=Math.Min(minKeys,keys);
+                maxKeys=Math.Max(maxKeys,keys);
+                if(validTimes&&(wraps>1||(maxTime-minTime>tolerance&&wraps!=1))) nonchronological++;
+            }
+            return summary+", cycles="+cycles+", keys per cycle="+minKeys+".."+maxKeys+
+                (validTimes?", nonchronological cycles="+nonchronological:", time validation unavailable");
         }
 
         public static string HAnim(byte[] data, int p, int size)

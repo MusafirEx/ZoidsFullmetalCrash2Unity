@@ -57,5 +57,44 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity.Tests
             skin[16] = 3; skin[17] = 1; skin[18] = 1;
             StringAssert.Contains("bones=3, used bones=1", GameCubeNativeMetadata.Skin(skin, 0, skin.Length));
         }
+
+        // Original synthetic stream: two linked three-key cycles with distinct times.
+        static byte[] MakeAnimation(bool byteOffsets,bool invalidLink=false)
+        {
+            var bytes=new byte[20+6*36];
+            LE(bytes,0,0x100); LE(bytes,4,1); LE(bytes,8,6); LE(bytes,16,0x40000000);
+            uint[] times={0,0,0x3f800000,0x3f000000,0x40000000,0x40000000};
+            uint[] prev={4,5,0,1,2,3};
+            if(invalidLink) prev[5]=2;
+            for(int i=0;i<6;i++)
+            {
+                int p=20+i*36;
+                LE(bytes,p,times[i]);
+                LE(bytes,p+16,0x3f800000); // identity quaternion
+                LE(bytes,p+32,byteOffsets?prev[i]*36:prev[i]);
+            }
+            return bytes;
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AnimationAuditFindsLinkedCyclesWithoutClaimingBoneBindings(bool byteOffsets)
+        {
+            byte[] bytes=MakeAnimation(byteOffsets);
+            string report=GameCubeNativeMetadata.Animation(bytes,0,bytes.Length);
+            StringAssert.Contains("time in duration=6/6, at zero=2, at end=2, near-unit quaternions=6/6",report);
+            StringAssert.Contains((byteOffsets?"36-byte offsets":"record indices")+
+                ": links in range=6/6, unique predecessor targets=6, cycles=2, keys per cycle=3..3, nonchronological cycles=0",report);
+            StringAssert.Contains("not verified bone bindings",report);
+        }
+
+        [Test]
+        public void AnimationAuditDoesNotInferTracksFromDuplicateLinks()
+        {
+            byte[] bytes=MakeAnimation(false,true);
+            string report=GameCubeNativeMetadata.Animation(bytes,0,bytes.Length);
+            StringAssert.Contains("record indices: links in range=6/6, unique predecessor targets=5, not a one-to-one link graph",report);
+            StringAssert.DoesNotContain("cycles=",report);
+        }
     }
 }
