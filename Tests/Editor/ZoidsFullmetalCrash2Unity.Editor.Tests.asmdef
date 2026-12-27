@@ -1,0 +1,13 @@
+{
+  "name": "MusafirEx.ZoidsFullmetalCrash2Unity.Editor.Tests",
+  "references": [
+    "MusafirEx.ZoidsFullmetalCrash2Unity.Editor"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "autoReferenced": false
+}

@@ -1,0 +1,8 @@
+{
+  "name": "MusafirEx.ZoidsFullmetalCrash2Unity.Editor",
+  "rootNamespace": "MusafirEx.ZoidsFullmetalCrash2Unity",
+  "includePlatforms": [
+    "Editor"
+  ],
+  "autoReferenced": true
+}
