@@ -2,11 +2,11 @@
 
 An independent Unity Editor UPM project for researching binary formats in locally supplied files. No proprietary game assets are included or downloaded.
 
-**Version 0.1.0-preview.3 — FPK manifest inspector, PRS validation and RenderWare chunk diagnostics, not a model importer yet.**
+**Version 0.1.0-preview.4 — FPK/PRS, RenderWare and GameCube native metadata diagnostics, not a model importer yet.**
 
 ## Install
 
-Unity 2022.3 LTS or later (target; preview.3 compilation still needs verification).
+Unity 2022.3 LTS or later (target; preview.4 compilation still needs verification).
 
 Window → Package Manager → + → Add package from git URL:
 
@@ -38,7 +38,7 @@ PRS is based on public descriptions of Eighting archives. Preview.2 successfully
 
 ## RenderWare diagnostics
 
-The walker reads little-endian chunk headers, verifies root and parent bounds, counts known chunks and leaves unknown/plugin payloads opaque. Geometry flags/counts and selected structural words are diagnostic only, not decoded meshes. Reports are bounded; the tree preview may truncate while aggregate counts cover validated chunks. Native platform data remains undecoded. See Unity Console `[ZFC RW]` messages after validation.
+The walker reads little-endian chunk headers, verifies root and parent bounds, counts known chunks and leaves unknown/plugin payloads opaque. Geometry flags/counts and selected structural words are diagnostic only, not decoded meshes. Reports are bounded; the tree preview may truncate while aggregate counts cover validated chunks. Native platform asset data remains undecoded. Preview.4 adds read-only checks for GameCube geometry section descriptors and display-list bounds, skin counts, texture native header and tiled mip byte budget, and ANM/HAnim header metadata. Parsed metadata is not proof of full mesh/pixel/keyframe decoding. An unsupported native layout produces a bounded diagnostic instead of aborting the chunk walk. See Unity Console `[ZFC RW]` messages after validation.
 
 ## Observations from Unity Project inventory
 
@@ -55,6 +55,10 @@ The walker reads little-endian chunk headers, verifies root and parent bounds, c
 - Keep importers Editor-only and do not bundle proprietary assets.
 
 ## Format references
+
+- https://github.com/Parik27/DragonFF/blob/master/gtaLib/native_gc.py (public description/implementation of GameCube native layout; no assets or source copied into this package)
+- https://formats.kaitai.io/renderware_binary_stream/ (chunk IDs)
+
 
 - https://github.com/aap/rwtools/blob/master/include/renderware.h (RenderWare IDs)
 - https://pkg.go.dev/github.com/go-theft-auto/renderware (geometry flags)

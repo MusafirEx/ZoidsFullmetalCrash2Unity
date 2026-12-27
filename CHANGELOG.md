@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.4
+
+- Preview.3 verified in Unity on real user-supplied DFF, ANM and TXD chunk streams.
+- Adds bounded GameCube native geometry descriptor, display-list range, skin header, texture header and ANM/HAnim metadata checks.
+- Reports geometry counts and totals even when verbose metadata is capped, and identifies UserData plugin 0x11F.
+- No actual mesh, texture or animation generation. New header checks require validation in Unity.
+
 ## 0.1.0-preview.3
 
 - Verified preview.2 FPK reader and PRS decoder in Unity on a real user-supplied FPK containing DFF, ANM and TXD; all three output lengths and root headers matched.

@@ -25,7 +25,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             {0x0E, "FrameList"}, {0x0F, "Geometry"}, {0x10, "Clump"},
             {0x14, "Atomic"}, {0x15, "TextureNative"}, {0x16, "TextureDictionary"},
             {0x1A, "GeometryList"}, {0x1B, "Animation"}, {0x1F, "RightToRender"},
-            {0x116, "Skin"}, {0x11E, "HAnim"}, {0x120, "MaterialEffects"},
+            {0x116, "Skin"}, {0x11E, "HAnim"}, {0x11F, "UserData"}, {0x120, "MaterialEffects"},
             {0x50E, "BinMesh"}, {0x510, "NativeData"}, {0x253F2FE, "FrameName"}
         };
 
@@ -70,7 +70,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 throw new InvalidDataException("Root chunk size does not equal the decoded payload size.");
 
             var walker = new Walker(payload);
-            walker.Walk(0, payload.Length, 0, 0);
+            walker.Walk(0, payload.Length, 0, 0, null);
             var sb = new StringBuilder();
             sb.AppendLine(filename);
             sb.AppendLine("RenderWare: little-endian chunk headers; root " + Label(root) +
@@ -80,6 +80,10 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             sb.AppendLine("Chunk type counts:");
             foreach (var pair in walker.Counts)
                 sb.AppendLine("  " + Label(pair.Key) + " (0x" + pair.Key.ToString("X") + "): " + pair.Value);
+            sb.AppendLine("Geometry totals (declared): geometries=" + walker.GeometryCount + ", native=" + walker.NativeGeometryCount + ", triangles=" + walker.Triangles + ", vertices=" + walker.Vertices);
+            sb.AppendLine("Native metadata checks:");
+            foreach (var pair in walker.NativeChecks) sb.AppendLine("  " + pair.Key + ": " + pair.Value);
+            sb.Append(walker.NativeDetails);
             sb.AppendLine("Metadata observations (not decoded meshes or textures):");
             sb.Append(walker.Metadata);
             if (walker.MetadataCount > MaxMetadataLines)
@@ -99,6 +103,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 ((rw >> 8) & 0xFu) + "." + (rw & 0x3Fu);
         }
 
+        sealed class GeometryContext { public int Splits = -1; }
+
         sealed class Walker
         {
             readonly byte[] data;
@@ -107,10 +113,15 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public readonly SortedDictionary<uint, int> Counts = new SortedDictionary<uint, int>();
             public readonly StringBuilder Tree = new StringBuilder();
             public readonly StringBuilder Metadata = new StringBuilder();
+            public readonly StringBuilder NativeDetails = new StringBuilder();
+            public readonly SortedDictionary<string, int> NativeChecks = new SortedDictionary<string, int>();
+            public int GeometryCount, NativeGeometryCount;
+            public long Triangles, Vertices;
+            readonly Dictionary<string, int> samples = new Dictionary<string, int>();
 
             public Walker(byte[] data) { this.data = data; }
 
-            public void Walk(int begin, int end, int depth, uint parent)
+            public void Walk(int begin, int end, int depth, uint parent, GeometryContext geometry)
             {
                 if (depth > MaxDepth) throw new InvalidDataException("RenderWare nesting limit exceeded.");
                 int cursor = begin;
@@ -134,9 +145,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             .Append(type.ToString("X")).Append("] @ 0x").Append(cursor.ToString("X"))
                             .Append(" size ").Append(size).Append(" stamp 0x").AppendLine(stamp.ToString("X8"));
                     }
-                    Observe(type, parent, cursor + 12, (int)size);
+                    Observe(type, parent, cursor + 12, (int)size, stamp, geometry);
                     if (Containers.Contains(type) && size > 0)
-                        Walk(cursor + 12, next, depth + 1, type);
+                        Walk(cursor + 12, next, depth + 1, type, type == Geometry ? new GeometryContext() : geometry);
                     cursor = next;
                 }
             }
@@ -157,7 +168,20 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 return sb.ToString();
             }
 
-            void Observe(uint type, uint parent, int p, int size)
+            void RecordNative(string kind, Func<string> describe)
+            {
+                string value;
+                bool success = true;
+                try { value = describe(); }
+                catch (Exception ex) when (ex is InvalidDataException || ex is OverflowException || ex is ArgumentOutOfRangeException)
+                { success = false; value = ex.Message; }
+                string key = kind + (success ? " parsed" : " not validated");
+                NativeChecks.TryGetValue(key, out int old); NativeChecks[key] = old + 1;
+                samples.TryGetValue(key, out int shown); samples[key] = shown + 1;
+                if (shown < 4) NativeDetails.AppendLine("  " + key + ": " + value);
+            }
+
+            void Observe(uint type, uint parent, int p, int size, uint stamp, GeometryContext geometry)
             {
                 string at = " @0x" + (p - 12).ToString("X");
                 if (type == Struct)
@@ -167,6 +191,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     if (parent == Geometry && size >= 16)
                     {
                         uint flags = U32(data, p);
+                        GeometryCount++;
+                        if ((flags & 0x01000000u) != 0) NativeGeometryCount++;
+                        Triangles += U32(data, p + 4); Vertices += U32(data, p + 8);
                         AddMetadata("Geometry" + at + " flags=0x" + flags.ToString("X8") +
                             "; native flag=" + ((flags & 0x01000000u) != 0) +
                             "; declared triangles=" + U32(data, p + 4) +
@@ -179,10 +206,25 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         AddMetadata("TextureDictionary" + at + " first word (raw)=0x" + U32(data, p).ToString("X8") +
                             "; low16=" + (U32(data, p) & 0xFFFFu) + "; high16=" + (U32(data, p) >> 16));
                     if (parent == 0x15 && size >= 4)
+                    {
                         AddMetadata("TextureNative struct" + at + " first words (raw): " + RawWords(p, size, 4));
+                        RecordNative("Texture", () => GameCubeNativeMetadata.Texture(data, p, size, stamp));
+                    }
                 }
                 else if (type == Animation || type == 0x510 || type == 0x116 || type == 0x11E || type == 0x50E)
+                {
                     AddMetadata(Label(type) + at + " first words (raw): " + RawWords(p, size, 6));
+                    if (type == 0x50E && geometry != null && size >= 8)
+                    {
+                        uint count = U32(data, p + 4);
+                        geometry.Splits = count <= int.MaxValue ? (int)count : -1;
+                    }
+                    if (type == 0x510) RecordNative("Geometry", () => GameCubeNativeMetadata.Geometry(data, p, size, geometry == null ? -1 : geometry.Splits));
+                    if (type == 0x116) RecordNative("Skin", () => GameCubeNativeMetadata.Skin(data, p, size));
+                    if (type == Animation) RecordNative("Animation", () => GameCubeNativeMetadata.Animation(data, p, size));
+                    if (type == 0x11E && size >= 12 && U32(data, p + 8) > 0)
+                        RecordNative("HAnim hierarchy", () => GameCubeNativeMetadata.HAnim(data, p, size));
+                }
             }
         }
     }
