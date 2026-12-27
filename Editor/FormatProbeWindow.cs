@@ -82,7 +82,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var candidates = paths.Where(p => allExtensions || Extensions.Contains(Path.GetExtension(p)))
                 .Where(p => File.Exists(Path.Combine(root, p))).ToArray();
             int limit = Math.Min(candidates.Length, MaxFiles);
-            var sb = new StringBuilder("ZFC binary format probe (signature hints only)\n");
+            var sb = new StringBuilder("ZFC binary format probe and FPK manifests\n");
             sb.AppendLine("Selected: " + string.Join(", ", selected));
             sb.AppendLine("Files: " + candidates.Length + "; maximum scanned: " + limit);
             bool cancelled = false;
@@ -96,7 +96,16 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     if (EditorUtility.DisplayCancelableProgressBar("ZFC format probe", path, (float)i / limit))
                     { cancelled = true; break; }
                     string entry;
-                    try { entry = FormatProbe.InspectFile(Path.Combine(root, path), path, fullPrefix ? FormatProbe.MaxBytes : 262144); }
+                    try
+                    {
+                        string fullPath = Path.Combine(root, path);
+                        entry = FormatProbe.InspectFile(fullPath, path, fullPrefix ? FormatProbe.MaxBytes : 262144);
+                        if (string.Equals(Path.GetExtension(path), ".fpk", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { entry += FpkArchive.ReadFile(fullPath).Describe(100); }
+                            catch (InvalidDataException ex) { entry += "FPK manifest rejected: " + ex.Message + "\n"; }
+                        }
+                    }
                     catch (Exception ex) { failed++; entry = path + "\nRead failed: " + ex.Message; }
                     sb.AppendLine(entry).AppendLine();
                     scanned++;
