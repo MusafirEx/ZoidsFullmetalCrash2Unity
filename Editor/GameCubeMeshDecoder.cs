@@ -26,7 +26,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             internal Dictionary<int,int> MatrixSelectors;
             internal bool ConflictingMatrixSelectors;
             internal int[] SplitCornerCounts;
-            public string LayoutEvidence;
+            public string LayoutEvidence, TriangleEvidence;
+            internal int RawTriangles, DegenerateTriangles, PrimitiveCount, PaddingBytes, SelectorCount, SelectorNonRowCount, SelectorMax;
+            internal int[] AttributeMin, AttributeMax;
             public Mesh CreateMesh(bool mirrorX)
             {
                 var mesh=new Mesh { indexFormat=IndexFormat.UInt32 };
@@ -70,7 +72,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public readonly List<Geometry> Geometries=new List<Geometry>();
             public readonly List<Atomic> Atomics=new List<Atomic>();
         }
-        sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count; }
+        sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count, DescriptorTag; }
         sealed class Split { public int Offset, Size, Material; public uint DeclaredCorners; }
 
         public static Model Decode(byte[] data,bool decodeSkin=false)
@@ -172,7 +174,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         public sealed class GeometryAudit
         {
-            public int Declared, Checked, Valid, Failed, SkinFallbacks, EvidenceResolved;
+            public int Declared, Checked, Valid, Failed, SkinFallbacks, EvidenceResolved, StripBudgetMatches, SplitFooterMatches;
             public bool Truncated;
             public readonly List<string> Issues=new List<string>();
         }
@@ -201,6 +203,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     var geometry=ReadGeometryWithContext(r,c,checkSkin,index);
                     audit.Valid++;
                     if(!string.IsNullOrEmpty(geometry.LayoutEvidence)) audit.EvidenceResolved++;
+                    if(!string.IsNullOrEmpty(geometry.TriangleEvidence)) audit.StripBudgetMatches++;
+                    if(geometry.Skin!=null&&geometry.Skin.Layout.IndexOf("validated split footer",StringComparison.Ordinal)>=0) audit.SplitFooterMatches++;
                     if(checkSkin&&geometry.HasSkin&&geometry.Skin==null)
                     {
                         audit.SkinFallbacks++;
@@ -288,7 +292,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var sections=new List<Section>(); var kinds=new HashSet<int>(); int posIndex=-1;
             for(int i=0;i<ns;i++,pos+=stride)
             {
-                var a=new Section { Offset=r.Int(pos,false,body),Kind=r.Data[pos+4],Stride=r.Data[pos+5],IndexBytes=r.Data[pos+6]-1 };
+                var a=new Section { Offset=r.Int(pos,false,body),Kind=r.Data[pos+4],Stride=r.Data[pos+5],IndexBytes=r.Data[pos+6]-1,DescriptorTag=r.Data[pos+7] };
                 int required=a.Kind==9||a.Kind==10?12:a.Kind==11?4:a.Kind==13||a.Kind==14?8:0;
                 if(required==0||a.Stride<required||a.IndexBytes<1||a.IndexBytes>2||!kinds.Add(a.Kind))
                     throw new InvalidDataException("Unsupported GX vertex attribute layout.");
@@ -325,9 +329,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
             }
             Geometry plain=null,selected=null; string plainFailure="",selectorFailure="";
-            try { plain=ReadLists(r,body,sections,splits,mat,posIndex,triangles,0,skin); }
+            try { plain=ReadLists(r,body,sections,splits,mat,posIndex,triangles,0,skin,binTotal); }
             catch(InvalidDataException e) { plainFailure=e.Message; }
-            try { selected=ReadLists(r,body,sections,splits,mat,posIndex,triangles,1,skin); }
+            try { selected=ReadLists(r,body,sections,splits,mat,posIndex,triangles,1,skin,binTotal); }
             catch(InvalidDataException e) { selectorFailure=e.Message; }
 
             Geometry decoded=plain??selected;
@@ -335,7 +339,13 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             if(decoded==null)
                 throw new InvalidDataException("Unsupported GX display list: no-selector: "+plainFailure+
                     " | selector: "+selectorFailure);
-            if(plain!=null&&selected!=null)
+            if(plain!=null&&selected!=null && (plain.TriangleEvidence==null)!=(selected.TriangleEvidence==null))
+            {
+                // Preserve the original exact nondegenerate interpretation if it already
+                // validates. The raw strip-count exception is only a recovery path.
+                decoded=plain.TriangleEvidence==null?plain:selected;
+            }
+            else if(plain!=null&&selected!=null)
             {
                 bool plainBin=MatchesBinMesh(plain,splits,binTotal);
                 bool selectedBin=MatchesBinMesh(selected,splits,binTotal);
@@ -345,11 +355,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     try
                     {
                         var candidate=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,
-                            selected.SourcePositionIndices,selected.MatrixSelectors);
+                            selected.SourcePositionIndices,selected.MatrixSelectors,splits.Count);
                         // Only the exact independently validated multi-bone matrix-only
                         // layout establishes an extra selector. A one-bone skin or an
                         // explicit array is not proof of this display-list format.
-                        matrixEvidence=candidate.Layout=="GX matrix-selector rigid palette";
+                        matrixEvidence=candidate.Layout.StartsWith("GX matrix-selector rigid palette",StringComparison.Ordinal);
                     }
                     catch(InvalidDataException) { }
                 }
@@ -373,14 +383,17 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
                 else if(plainBin&&!selectedBin&&matrixEvidence)
                     throw new InvalidDataException("Ambiguous GX corner layout: conflicting BinMesh and Skin evidence. "+
-                        CandidateSummary(plain,selected,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                        CandidateSummary(plain,selected,sections,splits,binTotal,plainBin,selectedBin,matrixEvidence));
                 else
                 {
-                    if(!EqualGeometry(plain,selected,false))
+                    bool exact=EqualGeometry(plain,selected,false);
+                    if(!exact && !EquivalentGeometryByPermutation(plain,selected,false))
                         throw new InvalidDataException("Ambiguous GX corner layout. "+
-                            CandidateSummary(plain,selected,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                            CandidateSummary(plain,selected,sections,splits,binTotal,plainBin,selectedBin,matrixEvidence));
+                    if(!exact) decoded.LayoutEvidence="Equivalent GX geometry under exact vertex permutation and winding-preserving triangle mapping";
                     ambiguousSelectors=true;
-                    ambiguousSkinIndices=decodeSkin&&skin&&!EqualGeometry(plain,selected,true);
+                    ambiguousSkinIndices=decodeSkin&&skin&&!EqualGeometry(plain,selected,true)&&
+                        !EquivalentGeometryByPermutation(plain,selected,true);
                 }
             }
             if(decodeSkin && skin)
@@ -390,7 +403,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     if(skins.Count!=1) throw new InvalidDataException("Multiple Skin plugins on one geometry.");
                     if(ambiguousSkinIndices) throw new InvalidDataException("GX source position indices are ambiguous for skin weights.");
                     decoded.Skin=GameCubeSkinDecoder.ReadSkin(r,skins[0],vertices,decoded.SourcePositionIndices,
-                        ambiguousSelectors||decoded.ConflictingMatrixSelectors?null:decoded.MatrixSelectors);
+                        ambiguousSelectors||decoded.ConflictingMatrixSelectors?null:decoded.MatrixSelectors,splits.Count);
                 }
                 catch(InvalidDataException ex) { decoded.SkinIssue=ex.Message; }
             }
@@ -410,7 +423,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return sum==declaredTotal;
         }
 
-        static string CandidateSummary(Geometry plain,Geometry selector,List<Split> splits,uint total,
+        static string CandidateSummary(Geometry plain,Geometry selector,List<Section> sections,List<Split> splits,uint total,
             bool plainBin,bool selectorBin,bool skinEvidence)
         {
             int count=Math.Min(splits.Count,12);
@@ -421,7 +434,27 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 (splits.Count>count?", ...":"")+"], BinMesh plain="+plainBin+", selector="+selectorBin+
                 ", skin palette evidence="+skinEvidence+", selector positions="+(selector.MatrixSelectors?.Count??0)+
                 ", selector conflicts="+selector.ConflictingMatrixSelectors+
-                ", expanded vertices plain/selector="+plain.Positions.Count+"/"+selector.Positions.Count+".";
+                ", expanded vertices plain/selector="+plain.Positions.Count+"/"+selector.Positions.Count+
+                ", selector bytes="+selector.SelectorCount+", non-row selector bytes="+selector.SelectorNonRowCount+", max="+selector.SelectorMax+
+                ", raw triangles plain/selector="+plain.RawTriangles+"/"+selector.RawTriangles+
+                ", degenerate plain/selector="+plain.DegenerateTriangles+"/"+selector.DegenerateTriangles+
+                ", primitives plain/selector="+plain.PrimitiveCount+"/"+selector.PrimitiveCount+
+                ", zero padding plain/selector="+plain.PaddingBytes+"/"+selector.PaddingBytes+
+                ", source position coverage plain/selector="+new HashSet<int>(plain.SourcePositionIndices).Count+"/"+new HashSet<int>(selector.SourcePositionIndices).Count+
+                ", attributes="+AttributeSummary(sections,plain,selector)+".";
+        }
+
+        static string AttributeSummary(List<Section> sections,Geometry plain,Geometry selector)
+        {
+            var output=new List<string>();
+            for(int i=0;i<sections.Count;i++)
+            {
+                var a=sections[i];
+                output.Add("0x"+a.Kind.ToString("X")+" stride="+a.Stride+" indexBytes="+a.IndexBytes+" tag=0x"+a.DescriptorTag.ToString("X2")+
+                    " count="+a.Count+" range plain="+plain.AttributeMin[i]+"-"+plain.AttributeMax[i]+
+                    " selector="+selector.AttributeMin[i]+"-"+selector.AttributeMax[i]);
+            }
+            return string.Join("; ",output);
         }
 
         static bool EqualGeometry(Geometry a,Geometry b,bool compareSourceIndices)
@@ -442,13 +475,81 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return true;
         }
 
+        // Equal vertex arrays are not the only safe equivalence. A different first
+        // occurrence order can produce the same complete vertex/triangle graph.
+        // Require a unique bijection of all attributes and oriented triangle
+        // multisets for each material. Never weld vertices or ignore winding.
+        static bool EquivalentGeometryByPermutation(Geometry a,Geometry b,bool compareSourceIndices)
+        {
+            int count=a.Positions.Count;
+            if(count<1||count>100000||count!=b.Positions.Count||
+                a.Normals.Count!=b.Normals.Count||a.UV.Count!=b.UV.Count||
+                a.UV2.Count!=b.UV2.Count||a.Colors.Count!=b.Colors.Count||
+                a.Indices.Length!=b.Indices.Length) return false;
+            int totalIndices=0;
+            for(int i=0;i<a.Indices.Length;i++)
+            {
+                if(a.Indices[i].Count!=b.Indices[i].Count || (a.Indices[i].Count%3)!=0) return false;
+                totalIndices+=a.Indices[i].Count;
+                if(totalIndices>300000) return false;
+            }
+            var lookup=new Dictionary<(Vector3,Vector3,Vector2,Vector2,Color32,int),int>();
+            for(int i=0;i<count;i++)
+            {
+                var key=VertexKey(a,i,compareSourceIndices);
+                if(lookup.ContainsKey(key)) return false; // ambiguous inverse mapping
+                lookup.Add(key,i);
+            }
+            var map=new int[count]; var seen=new bool[count];
+            for(int i=0;i<count;i++)
+            {
+                if(!lookup.TryGetValue(VertexKey(b,i,compareSourceIndices),out int j)||seen[j]) return false;
+                seen[j]=true; map[i]=j;
+            }
+            for(int material=0;material<a.Indices.Length;material++)
+            {
+                var triangles=new Dictionary<(int,int,int),int>();
+                var ai=a.Indices[material]; var bi=b.Indices[material];
+                for(int i=0;i<ai.Count;i+=3)
+                {
+                    var key=OrientedTriangle(ai[i],ai[i+1],ai[i+2]);
+                    triangles.TryGetValue(key,out int occurrences);
+                    triangles[key]=occurrences+1;
+                }
+                for(int i=0;i<bi.Count;i+=3)
+                {
+                    var key=OrientedTriangle(map[bi[i]],map[bi[i+1]],map[bi[i+2]]);
+                    if(!triangles.TryGetValue(key,out int occurrences)||occurrences==0) return false;
+                    if(occurrences==1) triangles.Remove(key);
+                    else triangles[key]=occurrences-1;
+                }
+                if(triangles.Count!=0) return false;
+            }
+            return true;
+        }
+
+        static (Vector3,Vector3,Vector2,Vector2,Color32,int) VertexKey(Geometry g,int i,bool source) =>
+            (g.Positions[i],g.Normals.Count==0?default(Vector3):g.Normals[i],
+                g.UV.Count==0?default(Vector2):g.UV[i],g.UV2.Count==0?default(Vector2):g.UV2[i],
+                g.Colors.Count==0?default(Color32):g.Colors[i],source?g.SourcePositionIndices[i]:-1);
+
+        static (int,int,int) OrientedTriangle(int a,int b,int c)
+        {
+            if(a<=b&&a<=c) return (a,b,c);
+            if(b<=a&&b<=c) return (b,c,a);
+            return (c,a,b);
+        }
+
         static Geometry ReadLists(RwImportReader r,int body,List<Section> sections,List<Split> splits,
-            MaterialInfo[] materials,int position,int expected,int extra,bool skin)
+            MaterialInfo[] materials,int position,int expected,int extra,bool skin,uint binTotal)
         {
             var g=new Geometry { Materials=materials,Indices=new List<int>[materials.Length],HasSkin=skin };
             for(int i=0;i<g.Indices.Length;i++) g.Indices[i]=new List<int>();
             if(extra==1&&skin) g.MatrixSelectors=new Dictionary<int,int>();
             g.SplitCornerCounts=new int[splits.Count];
+            g.AttributeMin=new int[sections.Count]; g.AttributeMax=new int[sections.Count];
+            for(int i=0;i<sections.Count;i++) { g.AttributeMin[i]=int.MaxValue; g.AttributeMax[i]=-1; }
+            bool onlyStripDegenerates=true;
             var lookup=new Dictionary<string,int>();
             int triangleCount=0, cornerBudget=0;
             for(int splitIndex=0;splitIndex<splits.Count;splitIndex++)
@@ -458,7 +559,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 while(p<end)
                 {
                     int op=r.Data[p++];
-                    if(op==0) continue;
+                    if(op==0) { g.PaddingBytes++; continue; }
+                    g.PrimitiveCount++;
                     if(op!=0x98 && op!=0x90 && op!=0xA0) throw new InvalidDataException("Unsupported GX primitive 0x"+op.ToString("X")+" in split "+splitIndex+" @0x"+(p-1).ToString("X"));
                     int count=r.U16(p,end); p+=2;
                     if(count<3 || (op==0x90 && count%3!=0) || (cornerBudget+=count)>1500000)
@@ -470,6 +572,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                         r.Need(p,extra,end);
                         int selector=extra==1?r.Data[p]:-1;
                         p+=extra;
+                        if(extra==1)
+                        {
+                            g.SelectorCount++;
+                            if(selector%3!=0) g.SelectorNonRowCount++;
+                            g.SelectorMax=Math.Max(g.SelectorMax,selector);
+                        }
                         var values=new int[sections.Count];
                         for(int j=0;j<sections.Count;j++)
                         {
@@ -477,6 +585,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             int v=a.IndexBytes==1?r.Data[p]:r.U16(p,end); p+=a.IndexBytes;
                             if(v>=a.Count) throw new InvalidDataException("GX attribute index out of bounds: split "+splitIndex+", attribute 0x"+a.Kind.ToString("X")+", index "+v+", limit "+a.Count+".");
                             values[j]=v;
+                            g.AttributeMin[j]=Math.Min(g.AttributeMin[j],v);
+                            g.AttributeMax[j]=Math.Max(g.AttributeMax[j],v);
                         }
                         positions[i]=values[position];
                         if(g.MatrixSelectors!=null)
@@ -495,13 +605,23 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                             for(int j=0;j<sections.Count;j++)
                             {
                                 var a=sections[j]; int at=body+a.Offset+values[j]*a.Stride, stop=at+a.Stride;
-                                switch(a.Kind)
+                                try
                                 {
-                                    case 9:g.Positions.Add(r.Vec3(at,false,stop));break;
-                                    case 10:g.Normals.Add(r.Vec3(at,false,stop));break;
-                                    case 11:g.Colors.Add(new Color32(r.Data[at],r.Data[at+1],r.Data[at+2],r.Data[at+3]));break;
-                                    case 13:g.UV.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
-                                    case 14:g.UV2.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
+                                    switch(a.Kind)
+                                    {
+                                        case 9:g.Positions.Add(r.Vec3(at,false,stop));break;
+                                        case 10:g.Normals.Add(r.Vec3(at,false,stop));break;
+                                        case 11:g.Colors.Add(new Color32(r.Data[at],r.Data[at+1],r.Data[at+2],r.Data[at+3]));break;
+                                        case 13:g.UV.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
+                                        case 14:g.UV2.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
+                                    }
+                                }
+                                catch(InvalidDataException ex)
+                                {
+                                    throw new InvalidDataException("GX attribute 0x"+a.Kind.ToString("X")+
+                                        ", split "+splitIndex+", source index "+values[j]+"/"+a.Count+
+                                        ", stride "+a.Stride+", index bytes "+a.IndexBytes+", element @0x"+
+                                        at.ToString("X")+": "+ex.Message,ex);
                                 }
                             }
                         }
@@ -512,13 +632,30 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     {
                         int a=op==0xA0?0:i, b=i+1, c=i+2;
                         if(op==0x98 && (i&1)!=0) { int temp=a; a=b; b=temp; }
-                        if(positions[a]==positions[b]||positions[b]==positions[c]||positions[a]==positions[c]) continue;
+                        g.RawTriangles++;
+                        if(positions[a]==positions[b]||positions[b]==positions[c]||positions[a]==positions[c])
+                        {
+                            g.DegenerateTriangles++;
+                            if(op!=0x98) onlyStripDegenerates=false;
+                            continue;
+                        }
                         if(++triangleCount>500000) throw new InvalidDataException("Triangle limit exceeded.");
                         g.Indices[split.Material].Add(ids[a]); g.Indices[split.Material].Add(ids[b]); g.Indices[split.Material].Add(ids[c]);
                     }
                 }
             }
-            if(triangleCount==0 || triangleCount!=expected) throw new InvalidDataException("Decoded triangle count "+triangleCount+" differs from declared "+expected+".");
+            if(triangleCount==0 || triangleCount!=expected)
+            {
+                bool binMatches=MatchesBinMesh(g,splits,binTotal);
+                if(triangleCount>0 && g.DegenerateTriangles>0 && onlyStripDegenerates &&
+                    g.RawTriangles==expected && binMatches)
+                    g.TriangleEvidence="Declared "+expected+" equals raw strip triangles; "+g.DegenerateTriangles+
+                        " repeated-position strip degenerates omitted; BinMesh split/total corner counts match.";
+                else
+                    throw new InvalidDataException("Decoded triangle count "+triangleCount+" differs from declared "+expected+
+                        "; raw="+g.RawTriangles+", degenerate="+g.DegenerateTriangles+
+                        ", only strip degenerates="+onlyStripDegenerates+", BinMesh exact="+binMatches+".");
+            }
             return g;
         }
     }

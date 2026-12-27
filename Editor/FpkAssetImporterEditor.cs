@@ -342,6 +342,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 authorized.boolValue=EditorGUILayout.ToggleLeft("I have permission to import and use these assets.",authorized.boolValue);
                 if(!authorized.boolValue) EditorGUILayout.HelpBox("Only the archive manifest is imported until permission is confirmed.",MessageType.Info);
             }
+            if (mode.enumValueIndex == (int)FpkImportMode.AllSupportedEntries)
+            {
+                EditorGUILayout.PropertyField(serializedObject.FindProperty("keepValidModelEntries"),new GUIContent("Keep valid DFF entries"));
+            }
+            if (importReport != null && importReport.text.IndexOf("\nImport partially succeeded.", StringComparison.Ordinal) >= 0)
+                EditorGUILayout.HelpBox("Partial import: some DFF entries failed. The archive contains only completely decoded models. See Import Report for skipped entries.",MessageType.Warning);
             EditorGUILayout.Space();
             activeTab=GUILayout.Toolbar(activeTab,Tabs);
             EditorGUILayout.LabelField("Results below reflect the last applied import.",EditorStyles.miniLabel);

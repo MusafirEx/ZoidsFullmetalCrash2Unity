@@ -203,14 +203,16 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
 
         // Two independently valid streams, the same nondegenerate triangle count but
         // different raw GX corner counts (6 with selector, 9 without selector).
-        static byte[] MakeBinMeshEvidenceModel(uint declaredCorners)
+        static byte[] MakeBinMeshEvidenceModel(uint declaredCorners,uint declaredTriangles=3,bool equivalent=false)
         {
             var corners=new byte[32];
-            new byte[]{0x98,0,6,0,0,2,1,0,2,0x90,0,3,1,1,1}.CopyTo(corners,0);
+            byte[] display=equivalent?new byte[]{0x98,0,4,0,1,0,2,0,0,0,0}:
+                new byte[]{0x98,0,6,0,0,2,1,0,2,0x90,0,3,1,1,1};
+            display.CopyTo(corners,0);
             byte[] nativeHeader=Cat(new byte[8],BE(1),BE(32),new byte[]{9,12,2,0},BE(0,32));
             byte[] gxData=Cat(corners,BF(0,0,0,1,0,0,0,1,0));
             var material=Chunk(7,Chunk(1,LE(0,0xffffffff,0,0)),Chunk(3));
-            var geometry=Chunk(0x0f,Chunk(1,LE(0x01000000,3,3,1)),
+            var geometry=Chunk(0x0f,Chunk(1,LE(0x01000000,declaredTriangles,3,1)),
                 Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
                 Chunk(3,Chunk(0x50e,LE(1,1,declaredCorners,declaredCorners,0)),
                     Chunk(0x510,Chunk(1,LE(6,(uint)nativeHeader.Length,(uint)gxData.Length),nativeHeader,gxData))));
@@ -236,5 +238,30 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 Does.Contain("Ambiguous GX corner layout"));
         }
 
+        [Test]
+        public void RawStripBudgetCanAccountForRepeatedPositionDegenerates()
+        {
+            var data=MakeBinMeshEvidenceModel(6,4);
+            var geometry=GameCubeMeshDecoder.Decode(data).Geometries.Single();
+            Assert.That(geometry.TriangleEvidence,Does.Contain("1 repeated-position strip degenerates"));
+            Assert.AreEqual(9,geometry.Indices[0].Count);
+            Assert.AreEqual(1,GameCubeMeshDecoder.AuditGeometryLayouts(data).StripBudgetMatches);
+        }
+
+        [Test]
+        public void RawStripBudgetRequiresExactBinMeshEvidence()
+        {
+            Assert.That(Assert.Throws<InvalidDataException>(()=>GameCubeMeshDecoder.Decode(MakeBinMeshEvidenceModel(7,4))).Message,
+                Does.Contain("BinMesh exact=False"));
+        }
+        [Test]
+        public void ExactWindingPreservingVertexPermutationIsSafeEquivalence()
+        {
+            var data=MakeBinMeshEvidenceModel(4,1,equivalent:true);
+            var geometry=GameCubeMeshDecoder.Decode(data).Geometries.Single();
+            CollectionAssert.AreEqual(new[]{0,1,2},geometry.SourcePositionIndices);
+            StringAssert.Contains("exact vertex permutation",geometry.LayoutEvidence);
+            Assert.AreEqual(3,geometry.Indices[0].Count);
+        }
     }
 }

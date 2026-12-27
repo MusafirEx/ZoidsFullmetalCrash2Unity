@@ -96,5 +96,23 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity.Tests
             StringAssert.Contains("record indices: links in range=6/6, unique predecessor targets=5, not a one-to-one link graph",report);
             StringAssert.DoesNotContain("cycles=",report);
         }
+        [Test]
+        public void AnimationEndpointLinksAreReportedWithoutInventingClosedCycles()
+        {
+            var bytes=new byte[20+4*36];
+            LE(bytes,0,0x100); LE(bytes,4,1); LE(bytes,8,4); LE(bytes,16,0x3f800000);
+            for(int i=0;i<4;i++)
+            {
+                int p=20+i*36;
+                LE(bytes,p,i<2?0u:0x3f800000u);
+                LE(bytes,p+16,0x3f800000);
+                LE(bytes,p+32,i<2?uint.MaxValue:(uint)(i-2)*36);
+            }
+            string report=GameCubeNativeMetadata.Animation(bytes,0,bytes.Length);
+            StringAssert.Contains("endpoint-only candidate",report);
+            StringAssert.Contains("offset=2/2 unique=2",report);
+            StringAssert.Contains("start raw FFFFFFFF=2",report);
+            StringAssert.DoesNotContain("cycles=",report);
+        }
     }
 }

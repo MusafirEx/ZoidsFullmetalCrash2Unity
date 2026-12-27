@@ -234,7 +234,44 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 ", finite translations="+finiteTranslations+"/"+count;
             return header+" | "+AuditPreviousLinks(times,links,false,timeValid==count,tolerance)+
                 " | "+AuditPreviousLinks(times,links,true,timeValid==count,tolerance)+
+                (duration>2*tolerance && count%2==0 && timeValid==count && atZero==count/2 && atEnd==count/2
+                    ? " | "+AuditEndpointPairs(times,links,duration,tolerance) : "")+
                 " | Cycle counts are track candidates, not verified bone bindings.";
+        }
+
+        // Some streams have only start/end records, not closed predecessor cycles.
+        // Check whether the end records point bijectively to start records; report
+        // only aggregate evidence, without reconstructing a track or mapping a bone.
+        static string AuditEndpointPairs(float[] times,uint[] raw,float duration,double tolerance)
+        {
+            int zeroSentinels=0, allOnesSentinels=0, endCount=0;
+            int indexPairs=0,indexUnique=0,offsetPairs=0,offsetUnique=0;
+            var indexSeen=new bool[raw.Length]; var offsetSeen=new bool[raw.Length];
+            for(int i=0;i<raw.Length;i++)
+            {
+                if(Math.Abs(times[i])<=tolerance)
+                {
+                    if(raw[i]==0) zeroSentinels++;
+                    if(raw[i]==uint.MaxValue) allOnesSentinels++;
+                    continue;
+                }
+                if(Math.Abs((double)times[i]-duration)>tolerance) continue;
+                endCount++;
+                uint value=raw[i];
+                if(value<(uint)raw.Length && Math.Abs(times[(int)value])<=tolerance)
+                {
+                    indexPairs++;
+                    if(!indexSeen[(int)value]) { indexSeen[(int)value]=true; indexUnique++; }
+                }
+                if(value%36==0 && value/36<(uint)raw.Length && Math.Abs(times[(int)(value/36)])<=tolerance)
+                {
+                    offsetPairs++;
+                    if(!offsetSeen[(int)(value/36)]) { offsetSeen[(int)(value/36)]=true; offsetUnique++; }
+                }
+            }
+            return "endpoint-only candidate: end-to-start index="+indexPairs+"/"+endCount+" unique="+indexUnique+
+                ", offset="+offsetPairs+"/"+endCount+" unique="+offsetUnique+
+                ", start raw 0="+zeroSentinels+", start raw FFFFFFFF="+allOnesSentinels;
         }
 
         static string AuditPreviousLinks(float[] times,uint[] raw,bool byteOffsets,bool validTimes,double tolerance)

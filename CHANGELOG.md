@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-preview.14
+
+- Add default-on Keep valid DFF entries in All Supported Entries mode for multi-DFF archives. Skip only data/format decoding failures before Unity objects are staged, retain stable entry-based IDs and label partial results explicitly in Inspector, embedded report and batch diagnostics. Single/selected DFF, all-failed, texture, staging and global budget errors remain strict.
+- Extend generic GX checks with exact attribute and winding-preserving vertex-permutation equivalence; validate a declared raw-strip triangle count only with repeated-position strip degenerates and exact per-split/total BinMesh counts. Preserve previously valid nondegenerate interpretations. Unresolved ambiguities remain errors.
+- Validate a constrained RenderWare split-skin footer after a rigid native matrix table (single-bone, or single-split multi-bone with matching palette remap and complete consistent selectors), checking both endian candidates, counts, ranges, and used-bone coverage. Unknown/mismatched footers remain static; no guessed weights or remapping.
+- Add per-attribute failure context, GX candidate comparisons, strip-budget and split-footer counts, and aggregate ANM endpoint-link candidate checks. No AnimationClip generation.
+- Add original synthetic fixtures for partial import, exact/invalid footer, strip budgets, vertex permutation and endpoint links. Independent arithmetic and structural checks passed; Unity compilation, Edit Mode tests, visual correctness and real-archive reimport are pending. Importer revision unchanged; reimport the affected files manually.
+
+
 ## 0.1.0-preview.13
 
 - Add recursive Batch FPK Diagnostics: separate last main-asset/import status from manifest and optional DFF/TXD/ANM checks, including per-geometry issue counts, source offsets, cancellation and bounded Console/report output. No source files, extracted payloads or generated assets are written by the scanner.

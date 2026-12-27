@@ -27,6 +27,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         [Min(0.000001f)] public float modelScale = 1f;
         public bool mirrorX = true;
         public bool shareIdenticalMaterials = true;
+        [Tooltip("In All Supported Entries mode with multiple DFFs, keep completely decoded model entries when another DFF has a data/format error. Strict when disabled.")]
+        public bool keepValidModelEntries = true;
         [Tooltip("Experimental native Skin/HAnim binding. Unverified layouts remain static.")]
         public bool experimentalSkinning;
 
@@ -73,6 +75,8 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             public GameObject Root;
             public int SkinnedAtomics, SkinFallbacks, AlternativeSkins;
             public readonly List<string> SkinDiagnostics = new List<string>();
+            public readonly List<string> SkippedModels = new List<string>();
+            public int ImportedModels;
 
             public void Add(string id, Object obj)
             {
@@ -166,7 +170,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var successNotes = new List<string>();
             var alternativeNotes = new List<string>();
             var layoutNotes = new List<string>();
-            int resolvedLayouts = 0;
+            int resolvedLayouts = 0, stripBudgetMatches = 0;
             var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (int entry in txd)
             {
@@ -186,12 +190,23 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 }
             }
 
-            if (dff.Count != 0) stage.Root = new GameObject(rootName);
+            bool isolateModelErrors = mode == FpkImportMode.AllSupportedEntries && dff.Count > 1 && keepValidModelEntries;
             var shared = new Dictionary<string, Material>(StringComparer.Ordinal);
             foreach (int entry in dff)
             {
-                var model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning));
+                GameCubeMeshDecoder.Model model;
+                try
+                {
+                    model = DecodeEntry(archive, entry, () => GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry), experimentalSkinning));
+                }
+                catch (InvalidDataException ex) when (isolateModelErrors)
+                {
+                    // The decoder has created no Unity objects yet. Never skip a partially staged model.
+                    stage.SkippedModels.Add(ex.Message);
+                    continue;
+                }
                 GameCubeAssetUtilities.ApplyUnitScale(model, modelScale);
+                if (stage.Root == null) stage.Root = new GameObject(rootName);
                 hierarchyObjects += model.Frames.Count + model.Atomics.Count + 1;
                 if (hierarchyObjects > 16384) throw new InvalidDataException("Archive hierarchy object budget exceeded.");
                 Transform parent = stage.Root.transform;
@@ -226,6 +241,11 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     {
                         resolvedLayouts++;
                         if (layoutNotes.Count < 40) layoutNotes.Add("DFF " + entry + ", geometry " + i + ": " + geometry.LayoutEvidence);
+                    }
+                    if (!string.IsNullOrEmpty(geometry.TriangleEvidence))
+                    {
+                        stripBudgetMatches++;
+                        if (layoutNotes.Count < 40) layoutNotes.Add("DFF " + entry + ", geometry " + i + ": " + geometry.TriangleEvidence);
                     }
                     vertices += geometry.Positions.Count;
                     if (vertices > 2000000) throw new InvalidDataException("Archive geometry vertex budget exceeded.");
@@ -285,9 +305,17 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     obj.AddComponent<MeshFilter>().sharedMesh = meshes[atomic.Geometry];
                     obj.AddComponent<MeshRenderer>().sharedMaterials = mats[atomic.Geometry];
                 }
+                stage.ImportedModels++;
             }
-            report.AppendLine().AppendLine("Import succeeded.")
-                .Append("DFF entries: ").Append(dff.Count).Append(" | TXD entries: ").AppendLine(txd.Count.ToString())
+            if (stage.SkippedModels.Count > 0)
+            {
+                report.AppendLine("DFF entries skipped: " + stage.SkippedModels.Count);
+                foreach (string skip in stage.SkippedModels) report.AppendLine("Skipped DFF: " + skip);
+            }
+            if (dff.Count > 0 && stage.ImportedModels == 0)
+                throw new InvalidDataException("All selected DFF entries failed; no partial model can be imported.");
+            report.AppendLine().AppendLine(stage.SkippedModels.Count == 0 ? "Import succeeded." : "Import partially succeeded.")
+                .Append("DFF entries: ").Append(stage.ImportedModels).Append(" / ").Append(dff.Count).Append(" selected | TXD entries: ").AppendLine(txd.Count.ToString())
                 .Append("Meshes: ").Append(SumAssetCount(stage, typeof(Mesh)))
                 .Append(" | Textures: ").Append(SumAssetCount(stage, typeof(Texture2D)))
                 .Append(" | Material assets: ").Append(SumAssetCount(stage, typeof(Material)))
@@ -295,8 +323,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 .AppendLine("Preserved frame hierarchy. Base mip only; opaque Lit materials.")
                 .Append("Model scale: ").AppendLine(modelScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
             report.AppendLine("GX layout ambiguities resolved by evidence: " + resolvedLayouts);
+            report.AppendLine("GX strip triangle budgets validated: " + stripBudgetMatches);
             foreach (var note in layoutNotes) report.AppendLine(note);
-            if (resolvedLayouts > layoutNotes.Count) report.AppendLine("Additional layout results omitted.");
+            if (resolvedLayouts + stripBudgetMatches > layoutNotes.Count) report.AppendLine("Additional layout results omitted.");
             if (experimentalSkinning)
             {
                 report.Append("Skinned atomics: ").Append(stage.SkinnedAtomics)
@@ -361,6 +390,9 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 SumAssetCount(stage, typeof(Mesh)) + " meshes, " + SumAssetCount(stage, typeof(Material)) + " materials, " +
                 SumAssetCount(stage, typeof(Texture2D)) + " textures. Skinned atomics: " + stage.SkinnedAtomics +
                 "; skin fallbacks: " + stage.SkinFallbacks + "; alternative layouts bound: " + stage.AlternativeSkins + ".");
+            if (imported && stage.SkippedModels.Count > 0)
+                ctx.LogImportWarning("[RW FPK Partial] " + ctx.assetPath + " — " + stage.ImportedModels +
+                    " DFF(s) imported, " + stage.SkippedModels.Count + " skipped; see embedded ImportReport.");
             if(imported && experimentalSkinning && stage.SkinFallbacks>0)
                 ctx.LogImportWarning("[RW FPK Skin] "+ctx.assetPath+" — "+stage.SkinFallbacks+
                     " static fallbacks.\n"+string.Join("\n",stage.SkinDiagnostics)+

@@ -29,7 +29,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
         // No source-game geometry, texture or animation is included.
         internal static byte[] MakeModel(bool rigid=false,bool badBind=false,bool badWeight=false,bool clumpSpace=false,
             bool compact=false,bool prefix=false,bool shortWrapper=false,bool truncate=false,
-            int paletteMode=0)
+            int paletteMode=0,int splitFooter=0)
         {
             var display=new byte[32];
             byte[] commands={0x90,0,6,0,0,1,1,2,2,0,3,2,2,1,1};
@@ -54,6 +54,24 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             if(compact) skinBody=Cat(new byte[]{2,2,1,0,0,1},new byte[]{0,1,(byte)(badWeight?99:0)},Inv(0),Inv(-1));
             if(paletteMode>0) skinBody=Cat(new byte[]{2,2,1,0,1,0},
                 Inv(0),Inv(badBind?-3:-1),new byte[12]);
+            // Independent synthetic split footer, exact mesh/run counts and remap.
+            // 1=LE single/multi, 2=BE, 3=invalid extent, 4=invalid remap order, 5=invalid run.
+            if(splitFooter>0)
+            {
+                byte[] footer;
+                bool multi=paletteMode>0;
+                if(multi) skinBody=skinBody.Take(skinBody.Length-12).ToArray();
+                uint runs=multi?2u:1u;
+                byte[] counts=splitFooter==2?BE(2,1,runs):LE(2,1,runs);
+                byte[] remap=multi?new byte[]{1,0}:new byte[]{255,0};
+                if(splitFooter==4) remap=multi?new byte[]{0,1}:new byte[]{255,2};
+                byte[] ranges=new byte[]{0,(byte)runs};
+                byte[] boneRuns=multi?new byte[]{0,1,1,1}:new byte[]{1,1};
+                if(splitFooter==5) boneRuns[0]=2;
+                footer=Cat(counts,remap,ranges,boneRuns);
+                if(splitFooter==3) Array.Resize(ref footer,footer.Length-1);
+                skinBody=Cat(skinBody,footer);
+            }
             if(truncate) Array.Resize(ref skinBody,skinBody.Length-5);
             byte[] wrappedSkin=shortWrapper?Cat(LE(1,(uint)(skinBody.Length+4-8),Stamp),LE(6),skinBody):
                 Chunk(1,LE(6),skinBody);
@@ -260,6 +278,45 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 Assert.AreEqual(Vector3.zero,obj.transform.localPosition);
             }
             finally { Object.DestroyImmediate(root); Object.DestroyImmediate(mesh); }
+        }
+        [TestCase(1)]
+        [TestCase(2)]
+        public void ValidatedSingleBoneSplitFooterSupportsBothByteOrders(int footer)
+        {
+            var input=MakeModel(rigid:true,splitFooter:footer);
+            var g=GameCubeMeshDecoder.Decode(input,true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            Assert.AreEqual(1,GameCubeMeshDecoder.AuditGeometryLayouts(input).SplitFooterMatches);
+            Assert.That(g.Skin.Layout,Does.Contain("validated split footer"));
+            Assert.IsTrue(g.Skin.SourceWeights.All(w=>w.boneIndex0==1 && w.weight0==1f));
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        public void MatrixPaletteSplitFooterMustAgreeWithStoredUsedBoneOrder(int footer)
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:1,splitFooter:footer),true).Geometries.Single();
+            Assert.IsNotNull(g.Skin,g.SkinIssue);
+            Assert.That(g.Skin.Layout,Does.Contain("validated split footer"));
+            CollectionAssert.AreEqual(new[]{0,1,0},g.Skin.SourceWeights.Select(w=>w.boneIndex0));
+        }
+
+        [TestCase(3)]
+        [TestCase(4)]
+        [TestCase(5)]
+        public void InvalidSplitFooterKeepsStaticSkinFallback(int footer)
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(rigid:true,splitFooter:footer),true).Geometries.Single();
+            Assert.IsNull(g.Skin);
+            StringAssert.Contains("Split footer candidate",g.SkinIssue);
+        }
+
+        [Test]
+        public void MultiBoneFooterRejectsDifferentPaletteOrder()
+        {
+            var g=GameCubeMeshDecoder.Decode(MakeModel(paletteMode:1,splitFooter:4),true).Geometries.Single();
+            Assert.IsNull(g.Skin);
+            StringAssert.Contains("palette order differs",g.SkinIssue);
         }
     }
 }

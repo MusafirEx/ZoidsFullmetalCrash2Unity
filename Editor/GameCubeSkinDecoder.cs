@@ -67,7 +67,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             checked(4 + used + layout.IndexBytes + layout.WeightBytes + bones * 64);
 
         internal static SkinData ReadSkin(RwImportReader r, RwImportReader.Chunk plugin,
-            int sourceVertexCount, IList<int> sourceIndices, IDictionary<int,int> matrixSelectors=null)
+            int sourceVertexCount, IList<int> sourceIndices, IDictionary<int,int> matrixSelectors=null, int expectedSplits=0)
         {
             // Prefer an already validated explicit/prefix/index-only representation.
             // Only attempt the matrix-table-only form when stored arrays cannot be read.
@@ -79,15 +79,46 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 int p=inner.Start+4;
                 r.Need(p,4,inner.End);
                 int bones=r.Data[p],used=r.Data[p+1],weights=r.Data[p+2];
-                if(bones<1||used<2||used>bones||weights!=1||r.Data[p+3]!=0||
+                if(bones<1||used<1||used>bones||weights!=1||r.Data[p+3]!=0||
                    sourceVertexCount<1||sourceVertexCount>1000000) throw;
                 int fixedBytes=checked(4+used+bones*64);
-                // This layout is a matrix table with a 12-byte zero trailer, not
-                // an incomplete per-position weight array. Restrict to exact bounds.
-                if(inner.End!=plugin.End||inner.End-p!=fixedBytes+12||
-                   !ZeroTail(r,p+fixedBytes,inner.End)) throw;
+                if(inner.End!=plugin.End||inner.End-p<fixedBytes) throw;
+
+                // A public RenderWare split-skin layout uses three count fields, a
+                // bone remap table, per-mesh run ranges and bone runs. Do not assume
+                // a GameCube payload uses it solely because the byte count matches.
+                // Require exact bounds, matching split count and consistent used bones.
+                string footerDiagnostic="";
+                bool splitFooter=false;
+                if(inner.End-p>fixedBytes+12 && expectedSplits>0)
+                {
+                    splitFooter=CheckSplitFooter(r,p,p+fixedBytes,inner.End,bones,used,expectedSplits,out footerDiagnostic);
+                    if(splitFooter && used==1)
+                    {
+                        try
+                        {
+                            return Decode(r,p,bones,used,weights,sourceVertexCount,
+                                new Layout { Vertices=sourceVertexCount,End=p+fixedBytes,
+                                    Name="single-bone rigid (validated split footer)",Alternative=true });
+                        }
+                        catch(InvalidDataException ex)
+                        {
+                            throw new InvalidDataException(ex.Message+" | "+footerDiagnostic+" | "+storedError.Message);
+                        }
+                    }
+                }
+                if(used<2 || (!splitFooter && (inner.End-p!=fixedBytes+12 || !ZeroTail(r,p+fixedBytes,inner.End))))
+                {
+                    if(footerDiagnostic.Length>0) throw new InvalidDataException(storedError.Message+" | "+footerDiagnostic);
+                    throw;
+                }
                 try
                 {
+                    // For a multi-bone footer, only one mesh is supported and the
+                    // footer's bone-to-slot map must agree with the existing palette.
+                    // CheckSplitFooter has verified that mapping. No guessed remap.
+                    if(splitFooter && expectedSplits!=1)
+                        throw new InvalidDataException("Multi-bone split footer requires independently validated single-split palette.");
                     if(matrixSelectors==null||matrixSelectors.Count!=sourceVertexCount||sourceIndices==null||sourceIndices.Count==0)
                         throw new InvalidDataException("GX matrix selectors are absent, ambiguous, conflicting or incomplete.");
                     foreach(int source in sourceIndices)
@@ -104,14 +135,93 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                     foreach(bool present in covered)
                         if(!present) throw new InvalidDataException("GX matrix selectors do not cover the used-bone palette.");
                     return Decode(r,p,bones,used,weights,sourceVertexCount,
-                        new Layout { Vertices=sourceVertexCount,End=inner.End,Name="GX matrix-selector rigid palette",
+                        new Layout { Vertices=sourceVertexCount,End=splitFooter?p+fixedBytes:inner.End,
+                            Name=splitFooter?"GX matrix-selector rigid palette (validated split footer)":"GX matrix-selector rigid palette",
                             Alternative=true,MatrixSelectors=true },matrixSelectors);
                 }
                 catch(InvalidDataException ex)
                 {
-                    throw new InvalidDataException(ex.Message+" | "+storedError.Message);
+                    throw new InvalidDataException(ex.Message+" | "+storedError.Message+
+                        (footerDiagnostic.Length>0?" | "+footerDiagnostic:""));
                 }
             }
+        }
+
+        // Independently implemented from the public, generic RenderWare split-skin
+        // layout. Footer metadata is validated; it never supplies invented weights.
+        static bool CheckSplitFooter(RwImportReader r,int skinStart,int footer,int end,int bones,int used,
+            int expectedSplits,out string diagnostic)
+        {
+            int bytes=end-footer;
+            if(bytes<12)
+            {
+                diagnostic="Split footer candidate too short ("+bytes+" bytes).";
+                return false;
+            }
+            string littleInfo,bigInfo;
+            bool little=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,true,out littleInfo);
+            bool big=CheckSplitFooterOrder(r,skinStart,footer,end,bones,used,expectedSplits,false,out bigInfo);
+            diagnostic="Split footer candidate: bytes="+bytes+", expected meshes="+expectedSplits+
+                ", LE "+littleInfo+", BE "+bigInfo;
+            if(little==big) return false;  // reject conflicting or absent endian evidence
+            return true;
+        }
+
+        static bool CheckSplitFooterOrder(RwImportReader r,int skinStart,int footer,int end,int bones,int used,
+            int expectedSplits,bool little,out string diagnostic)
+        {
+            uint limit=r.U32(footer,little,end), meshes=r.U32(footer+4,little,end), runs=r.U32(footer+8,little,end);
+            diagnostic="limit="+limit+", meshes="+meshes+", runs="+runs;
+            if(limit<1 || limit>255 || meshes<1 || meshes>4096 || meshes!=(uint)expectedSplits ||
+               runs<1 || runs>256 || 12L+bones+2L*(meshes+runs)!=end-footer)
+            { diagnostic+=" (invalid counts/extent)"; return false; }
+            if(used>1 && meshes!=1)
+            { diagnostic+=" (multi-split palette not supported)"; return false; }
+            var expected=new bool[bones];
+            for(int i=0;i<used;i++)
+            {
+                int bone=r.Data[skinStart+4+i];
+                if(bone>=bones||expected[bone]) { diagnostic+=" (invalid used bones)"; return false; }
+                expected[bone]=true;
+            }
+            int remap=footer+12, meshRanges=remap+bones, boneRuns=meshRanges+2*(int)meshes;
+            var union=new bool[bones];
+            var referencedRuns=new bool[(int)runs];
+            for(int mesh=0;mesh<(int)meshes;mesh++)
+            {
+                int start=r.Data[meshRanges+mesh*2], count=r.Data[meshRanges+mesh*2+1];
+                if(count<1||start+count>(int)runs) { diagnostic+=" (invalid mesh run range)"; return false; }
+                var seenBones=new bool[bones]; var seenSlots=new bool[(int)limit];
+                int boneCount=0;
+                for(int j=start;j<start+count;j++)
+                {
+                    referencedRuns[j]=true;
+                    int first=r.Data[boneRuns+j*2], length=r.Data[boneRuns+j*2+1];
+                    if(length<1||first+length>bones) { diagnostic+=" (invalid bone run)"; return false; }
+                    for(int bone=first;bone<first+length;bone++)
+                    {
+                        int slot=r.Data[remap+bone];
+                        if(!expected[bone]||seenBones[bone]||slot>=limit||seenSlots[slot])
+                        { diagnostic+=" (bone/remap conflict)"; return false; }
+                        seenBones[bone]=true; seenSlots[slot]=true; union[bone]=true; boneCount++;
+                    }
+                }
+                if(boneCount<1 || boneCount>limit) { diagnostic+=" (invalid mesh bone count)"; return false; }
+            }
+            foreach(bool present in referencedRuns)
+                if(!present) { diagnostic+=" (unreferenced bone run)"; return false; }
+            for(int bone=0;bone<bones;bone++)
+                if(union[bone]!=expected[bone]) { diagnostic+=" (incomplete used-bone coverage)"; return false; }
+            if(used>1)
+            {
+                // The renderer binding uses usedBones[selector/3]; establish that
+                // this footer has exactly that mapping, not a different split palette.
+                for(int slot=0;slot<used;slot++)
+                    if(r.Data[remap+r.Data[skinStart+4+slot]]!=slot)
+                    { diagnostic+=" (palette order differs)"; return false; }
+            }
+            diagnostic+=" (validated)";
+            return true;
         }
 
         static SkinData ReadStoredSkin(RwImportReader r, RwImportReader.Chunk plugin,

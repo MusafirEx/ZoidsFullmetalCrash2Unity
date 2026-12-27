@@ -185,5 +185,63 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
                 CollectionAssert.IsEmpty(FpkAssetImporter.SelectEntries(archive,".dff",-1,FpkImportMode.SelectedEntries));
             }
         }
+        [Test]
+        public void PartialModeKeepsOnlyCompleteDffEntriesAndReportsFailures()
+        {
+            string folder="Assets/FpkPartialSyntheticTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string path=folder+"/partial.fpk";
+            byte[] original=MakeFpk(("broken.dff",new byte[]{1,2,3}),
+                ("valid.dff",GameCubeDecoderTests.MakeModel(false,false)));
+            try
+            {
+                File.WriteAllBytes(path,original);
+                AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
+                var importer=(FpkAssetImporter)AssetImporter.GetAtPath(path);
+                importer.mode=FpkImportMode.AllSupportedEntries;
+                importer.authorized=true;
+                importer.keepValidModelEntries=false;
+                importer.experimentalSkinning=false;
+                importer.SaveAndReimport();
+                Assert.IsInstanceOf<TextAsset>(AssetDatabase.LoadMainAssetAtPath(path));
+                importer=(FpkAssetImporter)AssetImporter.GetAtPath(path);
+                importer.keepValidModelEntries=true;
+                importer.SaveAndReimport();
+                var root=AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                Assert.IsNotNull(root);
+                Assert.AreEqual(1,root.transform.childCount);
+                Assert.AreEqual("valid_1",root.transform.GetChild(0).name);
+                Assert.AreEqual(1,root.GetComponentsInChildren<MeshRenderer>(true).Length);
+                var assets=AssetDatabase.LoadAllAssetsAtPath(path);
+                Assert.AreEqual(1,assets.OfType<Mesh>().Count());
+                StringAssert.Contains("Import partially succeeded.",assets.OfType<TextAsset>().Single().text);
+                StringAssert.Contains("Skipped DFF: Entry [0] broken.dff",assets.OfType<TextAsset>().Single().text);
+                CollectionAssert.AreEqual(original,File.ReadAllBytes(path));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
+
+        [Test]
+        public void PartialModeDoesNotCreateAnEmptyModelWhenAllEntriesFail()
+        {
+            string folder="Assets/FpkPartialEmptyTest_"+Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets",Path.GetFileName(folder));
+            string path=folder+"/no-model.fpk";
+            try
+            {
+                File.WriteAllBytes(path,MakeFpk(("broken1.dff",new byte[]{1}),("broken2.dff",new byte[]{2})));
+                AssetDatabase.ImportAsset(path,ImportAssetOptions.ForceSynchronousImport);
+                var importer=(FpkAssetImporter)AssetImporter.GetAtPath(path);
+                importer.mode=FpkImportMode.AllSupportedEntries;
+                importer.authorized=true; importer.keepValidModelEntries=true;
+                importer.SaveAndReimport();
+                var result=AssetDatabase.LoadAssetAtPath<TextAsset>(path);
+                Assert.IsNotNull(result);
+                StringAssert.Contains("All selected DFF entries failed",result.text);
+                StringAssert.Contains("DFF entries skipped: 2",result.text);
+                Assert.AreEqual(0,AssetDatabase.LoadAllAssetsAtPath(path).OfType<Mesh>().Count());
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
     }
 }
