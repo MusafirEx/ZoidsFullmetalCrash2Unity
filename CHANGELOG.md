@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.5
+
+- Experimental general GameCube RenderWare static mesh importer with separate corner indices, material slots and frame hierarchy.
+- C4/C8 tiled palette texture decode (RGB565/RGB5A3); base mip and alpha pixels.
+- Manual import window for authorized standalone DFF/TXD or explicitly selected local FPK entries, with unique output folder and rollback on failure.
+- Synthetic triangle and swatch fixtures. Unity compilation/tests and source-specific model rendering remain unverified; skinning/animation are not implemented.
+
 ## 0.1.0-preview.4
 
 - Preview.3 verified in Unity on real user-supplied DFF, ANM and TXD chunk streams.

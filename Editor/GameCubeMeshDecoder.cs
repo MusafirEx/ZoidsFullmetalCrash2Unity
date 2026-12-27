@@ -1,0 +1,314 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace MusafirEx.ZoidsFullmetalCrash2Unity
+{
+    public static class GameCubeMeshDecoder
+    {
+        public sealed class MaterialInfo { public string TextureName; public Color32 Color; }
+        public sealed class Geometry
+        {
+            public readonly List<Vector3> Positions=new List<Vector3>(), Normals=new List<Vector3>();
+            public readonly List<Vector2> UV=new List<Vector2>(), UV2=new List<Vector2>();
+            public readonly List<Color32> Colors=new List<Color32>();
+            public List<int>[] Indices;
+            public MaterialInfo[] Materials;
+            public bool HasSkin;
+            public Mesh CreateMesh(bool mirrorX)
+            {
+                var mesh=new Mesh { indexFormat=IndexFormat.UInt32 };
+                var p=Positions.ToArray(); var n=Normals.ToArray();
+                if(mirrorX)
+                {
+                    for(int i=0;i<p.Length;i++) p[i].x=-p[i].x;
+                    for(int i=0;i<n.Length;i++) n[i].x=-n[i].x;
+                }
+                mesh.vertices=p;
+                if(n.Length==p.Length) mesh.normals=n;
+                if(UV.Count==p.Length) mesh.SetUVs(0,UV);
+                if(UV2.Count==p.Length) mesh.SetUVs(1,UV2);
+                if(Colors.Count==p.Length) mesh.SetColors(Colors);
+                mesh.subMeshCount=Indices.Length;
+                for(int s=0;s<Indices.Length;s++)
+                {
+                    var triangles=Indices[s].ToArray();
+                    if(mirrorX) for(int i=0;i<triangles.Length;i+=3)
+                    { int b=triangles[i+1]; triangles[i+1]=triangles[i+2]; triangles[i+2]=b; }
+                    mesh.SetTriangles(triangles,s,false);
+                }
+                if(n.Length!=p.Length) mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                return mesh;
+            }
+        }
+        public sealed class Frame { public string Name; public int Parent; public Matrix4x4 Local; }
+        public sealed class Atomic { public int Frame, Geometry; }
+        public sealed class Model
+        {
+            public readonly List<Frame> Frames=new List<Frame>();
+            public readonly List<Geometry> Geometries=new List<Geometry>();
+            public readonly List<Atomic> Atomics=new List<Atomic>();
+        }
+        sealed class Section { public int Kind, Offset, Stride, IndexBytes, Count; }
+        sealed class Split { public int Offset, Size, Material; }
+
+        public static Model Decode(byte[] data)
+        {
+            var r=new RwImportReader(data);
+            var clump=r.Root(0x10);
+            var model=new Model();
+            var frames=r.First(clump,0x0E);
+            var fs=r.First(frames,1);
+            int count=r.Int(fs.Start,true,fs.End);
+            if(count>4096) throw new InvalidDataException("Frame count limit exceeded.");
+            r.Need(fs.Start+4,checked(count*56),fs.End);
+            var names=new List<string>();
+            foreach(var ext in r.Children(frames))
+            {
+                if(ext.Type!=3) continue;
+                string name="";
+                foreach(var plug in r.Children(ext))
+                    if(plug.Type==0x253F2FE) name=r.Name(plug.Start,plug.Size,plug.End);
+                names.Add(name);
+            }
+            for(int i=0;i<count;i++)
+            {
+                int p=fs.Start+4+56*i, parent=unchecked((int)r.U32(p+48,true,fs.End));
+                if(parent < -1 || parent>=count || parent==i) throw new InvalidDataException("Invalid frame parent.");
+                var matrix=Matrix4x4.identity;
+                for(int j=0;j<4;j++)
+                {
+                    Vector3 v=r.Vec3(p+12*j,true,fs.End);
+                    matrix.SetColumn(j,new Vector4(v.x,v.y,v.z,j==3?1:0));
+                }
+                model.Frames.Add(new Frame { Name=i<names.Count && names[i].Length>0?names[i]:"Frame_"+i,Parent=parent,Local=matrix });
+            }
+            for(int i=0;i<count;i++)
+            {
+                int at=i, steps=0;
+                while(at>=0)
+                {
+                    if(++steps>count) throw new InvalidDataException("Cyclic frame hierarchy.");
+                    at=model.Frames[at].Parent;
+                }
+            }
+            var gl=r.First(clump,0x1A);
+            var gs=r.First(gl,1);
+            int geomCount=r.Int(gs.Start,true,gs.End);
+            if(geomCount>4096) throw new InvalidDataException("Geometry count limit exceeded.");
+            long cornerTotal=0;
+            foreach(var c in r.Children(gl))
+                if(c.Type==0x0F)
+                {
+                    var g=ReadGeometry(r,c);
+                    cornerTotal+=g.Positions.Count;
+                    if(cornerTotal>2000000) throw new InvalidDataException("Model vertex budget exceeded.");
+                    model.Geometries.Add(g);
+                }
+            if(model.Geometries.Count!=geomCount) throw new InvalidDataException("Geometry list count mismatch.");
+            foreach(var c in r.Children(clump))
+            {
+                if(c.Type!=0x14) continue;
+                var s=r.First(c,1);
+                int frame=r.Int(s.Start,true,s.End), geometry=r.Int(s.Start+4,true,s.End);
+                if(frame>=count||geometry>=geomCount||model.Atomics.Count>=4096) throw new InvalidDataException("Invalid atomic reference.");
+                model.Atomics.Add(new Atomic { Frame=frame,Geometry=geometry });
+            }
+            if(model.Atomics.Count==0) throw new InvalidDataException("No supported atomics.");
+            return model;
+        }
+
+        static MaterialInfo[] ReadMaterials(RwImportReader r,RwImportReader.Chunk geometry)
+        {
+            var list=r.First(geometry,8); var s=r.First(list,1);
+            int count=r.Int(s.Start,true,s.End);
+            if(count<1||count>4096) throw new InvalidDataException("Invalid material count.");
+            r.Need(s.Start+4,count*4,s.End);
+            var chunks=new List<RwImportReader.Chunk>();
+            foreach(var c in r.Children(list)) if(c.Type==7) chunks.Add(c);
+            int next=0;
+            var result=new MaterialInfo[count];
+            for(int i=0;i<count;i++)
+            {
+                int reuse=unchecked((int)r.U32(s.Start+4+i*4,true,s.End));
+                if(reuse>=0 && reuse<i) { result[i]=result[reuse]; continue; }
+                if(reuse!=-1||next>=chunks.Count) throw new InvalidDataException("Invalid material reuse mapping.");
+                var mat=chunks[next++]; var ms=r.First(mat,1);
+                r.Need(ms.Start,16,ms.End);
+                int p=ms.Start+4; var b=r.Data;
+                var info=new MaterialInfo { Color=new Color32(b[p],b[p+1],b[p+2],b[p+3]),TextureName="" };
+                foreach(var c in r.Children(mat))
+                    if(c.Type==6)
+                    {
+                        var str=r.First(c,2); info.TextureName=r.Name(str.Start,str.Size,str.End);
+                        break;
+                    }
+                result[i]=info;
+            }
+            if(next!=chunks.Count) throw new InvalidDataException("Material list mismatch.");
+            return result;
+        }
+
+        static Geometry ReadGeometry(RwImportReader r,RwImportReader.Chunk c)
+        {
+            var s=r.First(c,1);
+            uint flags=r.U32(s.Start,true,s.End);
+            int triangles=r.Int(s.Start+4,true,s.End), vertices=r.Int(s.Start+8,true,s.End);
+            if((flags&0x01000000)==0 || vertices<1 || vertices>1000000 || triangles>500000)
+                throw new InvalidDataException("Only bounded native GameCube geometry is supported.");
+            var mat=ReadMaterials(r,c);
+            var ext=r.First(c,3);
+            var bin=r.First(ext,0x50E);
+            var native=r.First(ext,0x510);
+            bool skin=false; foreach(var p in r.Children(ext)) if(p.Type==0x116) skin=true;
+            int numSplits=r.Int(bin.Start+4,true,bin.End);
+            if(numSplits<1||numSplits>4096) throw new InvalidDataException("Invalid split count.");
+            r.Need(bin.Start+12,8*numSplits,bin.End);
+            GameCubeNativeMetadata.Geometry(r.Data,native.Start,native.Size,numSplits);
+            var inner=r.First(native,1);
+            int start=inner.Start+4, header=r.Int(start,true,inner.End), size=r.Int(start+4,true,inner.End);
+            int h=start+8, body=h+header, end=body+size;
+            r.Need(body,size,inner.End);
+            int ns=r.Int(h+8,false,body), stride=(header-12-8*numSplits)/ns, pos=h+12;
+            var sections=new List<Section>(); var kinds=new HashSet<int>(); int posIndex=-1;
+            for(int i=0;i<ns;i++,pos+=stride)
+            {
+                var a=new Section { Offset=r.Int(pos,false,body),Kind=r.Data[pos+4],Stride=r.Data[pos+5],IndexBytes=r.Data[pos+6]-1 };
+                int required=a.Kind==9||a.Kind==10?12:a.Kind==11?4:a.Kind==13||a.Kind==14?8:0;
+                if(required==0||a.Stride<required||a.IndexBytes<1||a.IndexBytes>2||!kinds.Add(a.Kind))
+                    throw new InvalidDataException("Unsupported GX vertex attribute layout.");
+                if(a.Kind==9) posIndex=i;
+                sections.Add(a);
+            }
+            if(posIndex<0) throw new InvalidDataException("Missing position array.");
+            var splits=new List<Split>();
+            for(int i=0;i<numSplits;i++,pos+=8)
+            {
+                var sp=new Split { Offset=r.Int(pos,false,body),Size=r.Int(pos+4,false,body),Material=r.Int(bin.Start+16+i*8,true,bin.End) };
+                if(sp.Material>=mat.Length) throw new InvalidDataException("Invalid split material.");
+                splits.Add(sp);
+            }
+            foreach(var a in sections)
+            {
+                int limit=size;
+                foreach(var other in sections)
+                {
+                    if(other!=a && other.Offset==a.Offset) throw new InvalidDataException("Overlapping vertex sections.");
+                    if(other.Offset>a.Offset) limit=Math.Min(limit,other.Offset);
+                }
+                foreach(var sp in splits)
+                {
+                    if(sp.Offset<=a.Offset && (long)sp.Offset+sp.Size>a.Offset) throw new InvalidDataException("Vertex section overlaps display list.");
+                    if(sp.Offset>a.Offset) limit=Math.Min(limit,sp.Offset);
+                }
+                a.Count=(limit-a.Offset)/a.Stride;
+                if(a.Kind==9)
+                {
+                    if(a.Count<vertices) throw new InvalidDataException("Position array truncated.");
+                    a.Count=vertices;
+                }
+                if(a.Count<1) throw new InvalidDataException("Empty vertex array.");
+            }
+            Geometry decoded=null; string last="";
+            // GX lists may carry an extra matrix selector per corner. Try both
+            // layouts against declared triangle count, reject conflicting parses.
+            for(int extra=0;extra<=1;extra++)
+            {
+                Geometry candidate;
+                try { candidate=ReadLists(r,body,sections,splits,mat,posIndex,triangles,extra,skin); }
+                catch(InvalidDataException e) { last=e.Message; continue; }
+                if(decoded!=null)
+                {
+                    if(!EqualGeometry(decoded,candidate)) throw new InvalidDataException("Ambiguous GX corner layout.");
+                }
+                else decoded=candidate;
+            }
+            if(decoded==null) throw new InvalidDataException("Unsupported GX display list: "+last);
+            return decoded;
+        }
+
+        static bool EqualGeometry(Geometry a,Geometry b)
+        {
+            if(a.Positions.Count!=b.Positions.Count||a.Normals.Count!=b.Normals.Count||a.UV.Count!=b.UV.Count||a.UV2.Count!=b.UV2.Count||a.Colors.Count!=b.Colors.Count) return false;
+            for(int i=0;i<a.Positions.Count;i++) if(!a.Positions[i].Equals(b.Positions[i])) return false;
+            for(int i=0;i<a.Normals.Count;i++) if(!a.Normals[i].Equals(b.Normals[i])) return false;
+            for(int i=0;i<a.UV.Count;i++) if(!a.UV[i].Equals(b.UV[i])) return false;
+            for(int i=0;i<a.UV2.Count;i++) if(!a.UV2[i].Equals(b.UV2[i])) return false;
+            for(int i=0;i<a.Colors.Count;i++) if(!a.Colors[i].Equals(b.Colors[i])) return false;
+            for(int i=0;i<a.Indices.Length;i++)
+            {
+                if(a.Indices[i].Count!=b.Indices[i].Count) return false;
+                for(int j=0;j<a.Indices[i].Count;j++) if(a.Indices[i][j]!=b.Indices[i][j]) return false;
+            }
+            return true;
+        }
+
+        static Geometry ReadLists(RwImportReader r,int body,List<Section> sections,List<Split> splits,
+            MaterialInfo[] materials,int position,int expected,int extra,bool skin)
+        {
+            var g=new Geometry { Materials=materials,Indices=new List<int>[materials.Length],HasSkin=skin };
+            for(int i=0;i<g.Indices.Length;i++) g.Indices[i]=new List<int>();
+            var lookup=new Dictionary<string,int>();
+            int triangleCount=0, cornerBudget=0;
+            foreach(var split in splits)
+            {
+                int p=body+split.Offset, end=p+split.Size;
+                while(p<end)
+                {
+                    int op=r.Data[p++];
+                    if(op==0) continue;
+                    if(op!=0x98 && op!=0x90 && op!=0xA0) throw new InvalidDataException("Unsupported GX primitive 0x"+op.ToString("X"));
+                    int count=r.U16(p,end); p+=2;
+                    if(count<3 || (op==0x90 && count%3!=0) || (cornerBudget+=count)>1500000)
+                        throw new InvalidDataException("Invalid GX corner count.");
+                    var ids=new int[count]; var positions=new int[count];
+                    for(int i=0;i<count;i++)
+                    {
+                        r.Need(p,extra,end); p+=extra;
+                        var values=new int[sections.Count];
+                        for(int j=0;j<sections.Count;j++)
+                        {
+                            var a=sections[j]; r.Need(p,a.IndexBytes,end);
+                            int v=a.IndexBytes==1?r.Data[p]:r.U16(p,end); p+=a.IndexBytes;
+                            if(v>=a.Count) throw new InvalidDataException("GX attribute index out of bounds.");
+                            values[j]=v;
+                        }
+                        positions[i]=values[position];
+                        string key=string.Join(",",values);
+                        if(!lookup.TryGetValue(key,out int id))
+                        {
+                            id=g.Positions.Count; lookup.Add(key,id);
+                            for(int j=0;j<sections.Count;j++)
+                            {
+                                var a=sections[j]; int at=body+a.Offset+values[j]*a.Stride, stop=at+a.Stride;
+                                switch(a.Kind)
+                                {
+                                    case 9:g.Positions.Add(r.Vec3(at,false,stop));break;
+                                    case 10:g.Normals.Add(r.Vec3(at,false,stop));break;
+                                    case 11:g.Colors.Add(new Color32(r.Data[at],r.Data[at+1],r.Data[at+2],r.Data[at+3]));break;
+                                    case 13:g.UV.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
+                                    case 14:g.UV2.Add(new Vector2(r.Float(at,false,stop),1-r.Float(at+4,false,stop)));break;
+                                }
+                            }
+                        }
+                        ids[i]=id;
+                    }
+                    int step=op==0x90?3:1;
+                    for(int i=0;i+2<count;i+=step)
+                    {
+                        int a=op==0xA0?0:i, b=i+1, c=i+2;
+                        if(op==0x98 && (i&1)!=0) { int temp=a; a=b; b=temp; }
+                        if(positions[a]==positions[b]||positions[b]==positions[c]||positions[a]==positions[c]) continue;
+                        if(++triangleCount>500000) throw new InvalidDataException("Triangle limit exceeded.");
+                        g.Indices[split.Material].Add(ids[a]); g.Indices[split.Material].Add(ids[b]); g.Indices[split.Material].Add(ids[c]);
+                    }
+                }
+            }
+            if(triangleCount==0 || triangleCount!=expected) throw new InvalidDataException("Decoded triangle count "+triangleCount+" differs from declared "+expected+".");
+            return g;
+        }
+    }
+}
