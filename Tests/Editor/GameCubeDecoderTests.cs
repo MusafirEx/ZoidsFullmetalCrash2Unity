@@ -21,7 +21,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             return Cat(LE(type,(uint)body.Length,Stamp),body);
         }
         static byte[] S(string name) => Cat(Encoding.ASCII.GetBytes(name),new byte[]{0});
-        static byte[] MakeTexture(bool alpha)
+        internal static byte[] MakeTexture(bool alpha)
         {
             var header=new byte[104];
             header[3]=6;
@@ -71,7 +71,7 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             Array.Resize(ref source,source.Length-1);
             Assert.Throws<InvalidDataException>(()=>GameCubeTextureDecoder.Decode(source));
         }
-        static byte[] MakeModel(bool extra,bool wide)
+        internal static byte[] MakeModel(bool extra,bool wide,bool duplicateGeometry=false)
         {
             // Original, synthetic unit triangle: one position array and one UV array.
             var corners=new System.Collections.Generic.List<byte>{0x98,0,3};
@@ -90,10 +90,12 @@ namespace MusafirEx.ZoidsFullmetalCrash2Unity
             var geometry=Chunk(0x0f,Chunk(1,LE(0x01000000,1,3,1)),
                 Chunk(8,Chunk(1,LE(1,0xffffffff)),material),
                 Chunk(3,Chunk(0x50e,LE(1,1,3,3,0)),Chunk(0x510,Chunk(1,LE(6,(uint)nativeHeader.Length,(uint)gxData.Length),nativeHeader,gxData))));
-            return Chunk(0x10,Chunk(1,LE(1,0,0)),
+            uint count=duplicateGeometry?2u:1u;
+            var list=duplicateGeometry?Chunk(0x1a,Chunk(1,LE(count)),geometry,geometry):Chunk(0x1a,Chunk(1,LE(count)),geometry);
+            var second=duplicateGeometry?Chunk(0x14,Chunk(1,LE(0,1,4,0)),Chunk(3)):new byte[0];
+            return Chunk(0x10,Chunk(1,LE(count,0,0)),
                 Chunk(0x0e,Chunk(1,LE(1),LF(1,0,0,0,1,0,0,0,1,2,3,4),LE(0xffffffff,0)),Chunk(3,Chunk(0x253F2FE,S("test frame")))),
-                Chunk(0x1a,Chunk(1,LE(1)),geometry),
-                Chunk(0x14,Chunk(1,LE(0,0,4,0)),Chunk(3)),Chunk(3));
+                list,Chunk(0x14,Chunk(1,LE(0,0,4,0)),Chunk(3)),second,Chunk(3));
         }
         [TestCase(false,false)]
         [TestCase(true,false)]

@@ -1,0 +1,296 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using UnityEditor.AssetImporters;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace MusafirEx.ZoidsFullmetalCrash2Unity
+{
+    public enum FpkImportMode { ManifestOnly, SelectedEntries, AllSupportedEntries }
+
+    // The source archive is never rewritten. Import artifacts live in Unity's Library cache.
+    [ScriptedImporter(1, "fpk")]
+    public sealed class FpkAssetImporter : ScriptedImporter
+    {
+        public FpkImportMode mode = FpkImportMode.ManifestOnly;
+        public bool authorized;
+        [Tooltip("-2: automatic only if there is exactly one candidate; -1: none; otherwise an archive entry index.")]
+        public int dffEntry = -2;
+        [Tooltip("-2: automatic only if there is exactly one candidate; -1: none; otherwise an archive entry index.")]
+        public int txdEntry = -2;
+        public bool mirrorX = true;
+        public bool shareIdenticalMaterials = true;
+
+        internal const int MaxSelectedEntries = 128;
+        const long MaxInputBytes = 128L * 1024 * 1024;
+
+        internal static bool IsCandidate(FpkArchive.Entry entry, string extension) =>
+            entry.UnpackedSize > 0 && string.Equals(Path.GetExtension(entry.Name), extension, StringComparison.OrdinalIgnoreCase);
+
+        static List<int> Candidates(FpkArchive archive, string extension)
+        {
+            var result = new List<int>();
+            for (int i = 0; i < archive.Entries.Count; i++)
+                if (IsCandidate(archive.Entries[i], extension)) result.Add(i);
+            return result;
+        }
+
+        public static List<int> SelectEntries(FpkArchive archive, string extension, int requested, FpkImportMode mode)
+        {
+            var candidates = Candidates(archive, extension);
+            if (mode == FpkImportMode.ManifestOnly) return new List<int>();
+            if (mode == FpkImportMode.AllSupportedEntries) return candidates;
+            if (requested == -1) return new List<int>();
+            if (requested == -2)
+            {
+                if (candidates.Count > 1) throw new InvalidDataException("Multiple " + extension + " entries; select one explicitly or choose All Supported Entries.");
+                return candidates;
+            }
+            if (!candidates.Contains(requested))
+                throw new InvalidDataException("Selected " + extension + " entry is missing, empty or has the wrong extension.");
+            return new List<int> { requested };
+        }
+
+        sealed class TextureRef
+        {
+            public Texture2D Object;
+            public string Id;
+        }
+
+        sealed class Stage
+        {
+            public readonly List<KeyValuePair<string, Object>> Objects = new List<KeyValuePair<string, Object>>();
+            readonly HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+            public GameObject Root;
+
+            public void Add(string id, Object obj)
+            {
+                if (!ids.Add(id))
+                {
+                    Object.DestroyImmediate(obj);
+                    throw new InvalidDataException("Conflicting import identifier: " + id);
+                }
+                Objects.Add(new KeyValuePair<string, Object>(id, obj));
+            }
+
+            public void Destroy()
+            {
+                if (Root != null) Object.DestroyImmediate(Root);
+                for (int i = Objects.Count - 1; i >= 0; i--)
+                    if (Objects[i].Value != null) Object.DestroyImmediate(Objects[i].Value);
+                Objects.Clear();
+                Root = null;
+            }
+        }
+
+        static string Stem(string entry)
+        {
+            string s = entry.Replace('\\', '/');
+            return s.Substring(0, s.Length - Path.GetExtension(s).Length);
+        }
+
+        static TextureRef ResolveTexture(string name, int modelEntry, FpkArchive archive,
+            Dictionary<int, Dictionary<string, TextureRef>> dictionaries)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            // Prefer a dictionary with exactly matching archive path/stem, not merely a filename.
+            TextureRef preferred = null;
+            int preferredCount = 0;
+            foreach (var pair in dictionaries)
+                if (string.Equals(Stem(archive.Entries[modelEntry].Name), Stem(archive.Entries[pair.Key].Name), StringComparison.OrdinalIgnoreCase)
+                    && pair.Value.TryGetValue(name, out var found))
+                { preferred = found; preferredCount++; }
+            if (preferredCount == 1) return preferred;
+            if (preferredCount > 1) return null;
+            // A globally unique name is safe; duplicate names across dictionaries are ambiguous.
+            TextureRef unique = null;
+            int count = 0;
+            foreach (var pair in dictionaries)
+                if (pair.Value.TryGetValue(name, out var found)) { unique = found; count++; }
+            return count == 1 ? unique : null;
+        }
+
+        public static string MaterialKey(Color32 color, string textureId, string requestedName)
+        {
+            string colorKey = color.r.ToString("X2") + color.g.ToString("X2") + color.b.ToString("X2") + color.a.ToString("X2");
+            // Missing texture names stay distinct; do not merge unrelated unresolved materials.
+            return colorKey + "|" + (textureId != null ? "resolved:" + textureId :
+                "unresolved:" + (requestedName ?? "").ToUpperInvariant());
+        }
+
+        static string StableHash(string key)
+        {
+            using (var hash = SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "");
+        }
+
+        static int SumAssetCount(Stage stage, Type type) => stage.Objects.Count(x => type.IsInstanceOfType(x.Value));
+
+        void Build(Stream stream, FpkArchive archive, List<int> dff, List<int> txd, Stage stage,
+            StringBuilder report, string rootName)
+        {
+            if (dff.Count + txd.Count == 0) throw new InvalidDataException("No non-empty supported DFF/TXD entries selected.");
+            if (dff.Count + txd.Count > MaxSelectedEntries) throw new InvalidDataException("Too many entries; import a selected pair instead.");
+            long inputBytes = 0;
+            foreach (int i in dff.Concat(txd))
+            {
+                inputBytes += archive.Entries[i].UnpackedSize;
+                if (inputBytes > MaxInputBytes) throw new InvalidDataException("Selected payloads exceed the 128 MiB aggregate input budget.");
+            }
+
+            var dictionaries = new Dictionary<int, Dictionary<string, TextureRef>>();
+            long pixels = 0, vertices = 0;
+            int materialSlotCount = 0, hierarchyObjects = 0;
+            bool skin = false;
+            var unresolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int entry in txd)
+            {
+                var images = GameCubeTextureDecoder.Decode(FpkArchive.ReadEntry(stream, entry));
+                var dictionary = new Dictionary<string, TextureRef>(StringComparer.OrdinalIgnoreCase);
+                dictionaries.Add(entry, dictionary);
+                for (int i = 0; i < images.Count; i++)
+                {
+                    var image = images[i];
+                    pixels += (long)image.Width * image.Height;
+                    if (pixels > 16777216) throw new InvalidDataException("Archive texture pixel budget exceeded.");
+                    if (dictionary.ContainsKey(image.Name)) throw new InvalidDataException("Duplicate texture name within dictionary: " + image.Name);
+                    string id = "texture:" + entry + ":" + i;
+                    var texture = image.CreateTexture();
+                    stage.Add(id, texture);
+                    dictionary.Add(image.Name, new TextureRef { Id = id, Object = texture });
+                }
+            }
+
+            if (dff.Count != 0) stage.Root = new GameObject(rootName);
+            var shared = new Dictionary<string, Material>(StringComparer.Ordinal);
+            foreach (int entry in dff)
+            {
+                var model = GameCubeMeshDecoder.Decode(FpkArchive.ReadEntry(stream, entry));
+                hierarchyObjects += model.Frames.Count + model.Atomics.Count + 1;
+                if (hierarchyObjects > 16384) throw new InvalidDataException("Archive hierarchy object budget exceeded.");
+                Transform parent = stage.Root.transform;
+                if (dff.Count > 1)
+                {
+                    var group = new GameObject(Path.GetFileNameWithoutExtension(archive.Entries[entry].Name.Replace('\\', '/')) + "_" + entry);
+                    group.transform.SetParent(parent, false);
+                    parent = group.transform;
+                }
+
+                // Create all frames first because child frames may precede their parents in the file.
+                var frames = new Transform[model.Frames.Count];
+                for (int i = 0; i < frames.Length; i++)
+                {
+                    frames[i] = new GameObject(model.Frames[i].Name).transform;
+                    frames[i].SetParent(parent, false);
+                }
+                for (int i = 0; i < frames.Length; i++)
+                {
+                    var f = model.Frames[i];
+                    frames[i].SetParent(f.Parent < 0 ? parent : frames[f.Parent], false);
+                    GameCubeAssetUtilities.SetTransform(frames[i], f.Local, mirrorX);
+                }
+
+                var meshes = new Mesh[model.Geometries.Count];
+                var mats = new Material[meshes.Length][];
+                for (int i = 0; i < meshes.Length; i++)
+                {
+                    var geometry = model.Geometries[i];
+                    skin |= geometry.HasSkin;
+                    vertices += geometry.Positions.Count;
+                    if (vertices > 2000000) throw new InvalidDataException("Archive geometry vertex budget exceeded.");
+                    meshes[i] = geometry.CreateMesh(mirrorX);
+                    meshes[i].name = dff.Count == 1 ? "Geometry_" + i : "Geometry_" + entry + "_" + i;
+                    stage.Add("mesh:" + entry + ":" + i, meshes[i]);
+                    mats[i] = new Material[geometry.Materials.Length];
+                    materialSlotCount += mats[i].Length;
+                    if (materialSlotCount > 16384) throw new InvalidDataException("Archive material slot budget exceeded.");
+                    for (int j = 0; j < mats[i].Length; j++)
+                    {
+                        var info = geometry.Materials[j];
+                        var texture = ResolveTexture(info.TextureName, entry, archive, dictionaries);
+                        if (texture == null && !string.IsNullOrEmpty(info.TextureName)) unresolved.Add(info.TextureName);
+                        string key = MaterialKey(info.Color, texture?.Id, info.TextureName);
+                        if (!shareIdenticalMaterials) key += "|slot:" + entry + ":" + i + ":" + j;
+                        if (!shared.TryGetValue(key, out var material))
+                        {
+                            material = GameCubeAssetUtilities.MakeMaterial(info, texture?.Object);
+                            material.name = string.IsNullOrEmpty(info.TextureName) ? "Material_" + i + "_" + j : info.TextureName;
+                            stage.Add("material:" + StableHash(key), material);
+                            shared.Add(key, material);
+                        }
+                        mats[i][j] = material;
+                    }
+                }
+                for (int i = 0; i < model.Atomics.Count; i++)
+                {
+                    var atomic = model.Atomics[i];
+                    var obj = new GameObject("Atomic_" + i);
+                    obj.transform.SetParent(frames[atomic.Frame], false);
+                    obj.AddComponent<MeshFilter>().sharedMesh = meshes[atomic.Geometry];
+                    obj.AddComponent<MeshRenderer>().sharedMaterials = mats[atomic.Geometry];
+                }
+            }
+            report.AppendLine().AppendLine("Import succeeded.")
+                .Append("DFF entries: ").Append(dff.Count).Append(" | TXD entries: ").AppendLine(txd.Count.ToString())
+                .Append("Meshes: ").Append(SumAssetCount(stage, typeof(Mesh)))
+                .Append(" | Textures: ").Append(SumAssetCount(stage, typeof(Texture2D)))
+                .Append(" | Material assets: ").Append(SumAssetCount(stage, typeof(Material)))
+                .Append(" (").Append(materialSlotCount).AppendLine(" slots).")
+                .AppendLine("Static native geometry; preserved frame hierarchy. Base mip only; opaque Lit materials.");
+            if (skin) report.AppendLine("Skin data detected but NOT applied; static geometry may not have the intended pose.");
+            if (unresolved.Count > 0)
+                report.AppendLine("Unresolved or ambiguous texture names: " + string.Join(", ", unresolved.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Take(40)));
+        }
+
+        public override void OnImportAsset(AssetImportContext ctx)
+        {
+            var stage = new Stage();
+            var report = new StringBuilder();
+            string name = Path.GetFileNameWithoutExtension(ctx.assetPath);
+            bool imported = false;
+            try
+            {
+                using (var stream = File.OpenRead(ctx.assetPath))
+                {
+                    var archive = FpkArchive.Read(stream);
+                    report.AppendLine(archive.Describe(200));
+                    if (mode != FpkImportMode.ManifestOnly && authorized)
+                    {
+                        if (mode != FpkImportMode.SelectedEntries && mode != FpkImportMode.AllSupportedEntries)
+                            throw new InvalidDataException("Unknown import mode.");
+                        var models = SelectEntries(archive, ".dff", dffEntry, mode);
+                        var textures = SelectEntries(archive, ".txd", txdEntry, mode);
+                        Build(stream, archive, models, textures, stage, report, name);
+                        imported = true;
+                    }
+                    else report.AppendLine("Manifest only. Choose an import mode and confirm permission in the Inspector to import supported contents.");
+                }
+            }
+            catch (Exception ex)
+            {
+                stage.Destroy();
+                report.AppendLine("Import not completed: " + ex.Message);
+                // Keep a readable manifest instead of breaking import for an unsupported native archive.
+                // In manifest-only mode, keep diagnostics in the asset rather than spamming Console.
+                if (mode != FpkImportMode.ManifestOnly && authorized)
+                    ctx.LogImportWarning("[RW FPK] " + name + ": " + ex.Message);
+            }
+            var manifest = new TextAsset(report.ToString()) { name = name + "_ImportReport" };
+            ctx.AddObjectToAsset("report", manifest);
+            foreach (var item in stage.Objects) ctx.AddObjectToAsset(item.Key, item.Value);
+            if (stage.Root != null)
+            {
+                ctx.AddObjectToAsset("main", stage.Root);
+                ctx.SetMainObject(stage.Root);
+            }
+            else ctx.SetMainObject(manifest);
+            if (imported) Debug.Log("[RW FPK] Imported sub-assets in " + ctx.assetPath + ": " +
+                SumAssetCount(stage, typeof(Mesh)) + " meshes, " + SumAssetCount(stage, typeof(Material)) + " materials, " +
+                SumAssetCount(stage, typeof(Texture2D)) + " textures.");
+        }
+    }
+}

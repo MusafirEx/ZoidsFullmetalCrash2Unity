@@ -1,8 +1,8 @@
 {
   "name": "com.musafirex.zoidsfullmetalcrash2unity",
-  "version": "0.1.0-preview.5",
+  "version": "0.1.0-preview.6",
   "displayName": "Zoids Full Metal Crash 2 Unity",
-  "description": "Bounded FPK/PRS and RenderWare inspection with experimental generic GameCube static mesh and paletted texture import.",
+  "description": "FPK ScriptedImporter with embedded authorized RenderWare static meshes, textures and shared materials, plus bounded format diagnostics.",
   "unity": "2022.3",
   "author": {
     "name": "MusafirEx",

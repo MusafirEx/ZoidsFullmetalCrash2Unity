@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-preview.6
+
+- Verified prior preview.5 produced a static imported model, meshes and textures without a reported Console error in the connected Unity project; visual accuracy and skinning were not verified.
+- Register an FPK ScriptedImporter: manifest-only by default, optional Selected Entries or All Supported Entries for authorized local contents. The source archive is unchanged; imported objects are sub-assets under the FPK, not separate Assets folders.
+- Reuse identical supported material properties across geometries; distinct colors or texture identities stay separate. Preserve frame hierarchy and use stable import identifiers. Multi-dictionary matching rejects ambiguity.
+- Standalone DFF/TXD export now uses organized subfolders; no new duplicate folder for FPK imports. Existing outputs remain untouched.
+- Synthetic importer integration tests added; no Unity C# compilation or tests performed for preview.6 yet. Skin weights, HAnim binding and animation remain unimplemented.
+
 ## 0.1.0-preview.5
 
 - Experimental general GameCube RenderWare static mesh importer with separate corner indices, material slots and frame hierarchy.
